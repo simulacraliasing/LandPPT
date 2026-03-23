@@ -7,14 +7,19 @@ from typing import Dict, Any, Optional, List
 from pathlib import Path
 import logging
 
+from ...user_config_service import get_current_actor_all_config
+
 logger = logging.getLogger(__name__)
 
 class ImageServiceConfig:
     """图片服务配置管理器"""
     
-    def __init__(self):
+    def __init__(self, *, load_env_config: bool = True, user_config: Optional[Dict[str, Any]] = None):
         self._config = self._load_default_config()
-        self._load_env_config()
+        if load_env_config:
+            self._load_env_config()
+        if user_config:
+            self._apply_user_config(user_config)
     
     def _load_default_config(self) -> Dict[str, Any]:
         """加载默认配置"""
@@ -169,8 +174,114 @@ class ImageServiceConfig:
                 'style_preference': 'natural',
                 'enable_negative_prompts': True,
                 'prompt_enhancement': True
-            }
+            },
+            'enable_image_service': False,
+            'enable_local_images': True,
+            'enable_network_search': False,
+            'enable_ai_generation': False,
+            'local_images_smart_selection': True,
+            'max_local_images_per_slide': 2,
+            'default_network_search_provider': 'unsplash',
+            'max_network_images_per_slide': 2,
+            'default_ai_image_provider': 'dalle',
+            'max_ai_images_per_slide': 1,
+            'max_total_images_per_slide': 3,
+            'enable_smart_image_selection': True,
         }
+
+    @staticmethod
+    def _to_bool(value: Any) -> bool:
+        if isinstance(value, bool):
+            return value
+        return str(value).strip().lower() == 'true'
+
+    def _apply_user_config(self, user_config: Dict[str, Any]):
+        """Apply current user's image-related runtime config without falling back to shared secrets."""
+        root_keys = [
+            'enable_image_service',
+            'enable_local_images',
+            'enable_network_search',
+            'enable_ai_generation',
+            'local_images_smart_selection',
+            'max_local_images_per_slide',
+            'default_network_search_provider',
+            'max_network_images_per_slide',
+            'default_ai_image_provider',
+            'max_ai_images_per_slide',
+            'max_total_images_per_slide',
+            'enable_smart_image_selection',
+        ]
+        for key in root_keys:
+            if key in user_config:
+                self._config[key] = user_config[key]
+
+        dalle_api_key = user_config.get('openai_image_api_key') or user_config.get('openai_api_key_image')
+        if dalle_api_key is not None:
+            self._config['dalle']['api_key'] = dalle_api_key
+        if user_config.get('dalle_image_size') is not None:
+            self._config['dalle']['default_size'] = user_config['dalle_image_size']
+        if user_config.get('dalle_image_quality') is not None:
+            self._config['dalle']['default_quality'] = user_config['dalle_image_quality']
+        if user_config.get('dalle_image_style') is not None:
+            self._config['dalle']['default_style'] = user_config['dalle_image_style']
+
+        if user_config.get('stability_api_key') is not None:
+            self._config['stable_diffusion']['api_key'] = user_config['stability_api_key']
+
+        if user_config.get('siliconflow_api_key') is not None:
+            self._config['siliconflow']['api_key'] = user_config['siliconflow_api_key']
+        if user_config.get('siliconflow_image_size') is not None:
+            self._config['siliconflow']['default_size'] = user_config['siliconflow_image_size']
+        if user_config.get('siliconflow_steps') is not None:
+            self._config['siliconflow']['default_steps'] = int(user_config['siliconflow_steps'])
+        if user_config.get('siliconflow_guidance_scale') is not None:
+            self._config['siliconflow']['default_guidance_scale'] = float(user_config['siliconflow_guidance_scale'])
+
+        if user_config.get('pollinations_api_token') is not None:
+            self._config['pollinations']['api_token'] = user_config['pollinations_api_token']
+        if user_config.get('pollinations_referrer') is not None:
+            self._config['pollinations']['referrer'] = user_config['pollinations_referrer']
+        if user_config.get('pollinations_model') is not None:
+            self._config['pollinations']['model'] = user_config['pollinations_model']
+        for source_key, target_key in [
+            ('pollinations_enhance', 'default_enhance'),
+            ('pollinations_safe', 'default_safe'),
+            ('pollinations_nologo', 'default_nologo'),
+            ('pollinations_private', 'default_private'),
+            ('pollinations_transparent', 'default_transparent'),
+        ]:
+            if source_key in user_config:
+                self._config['pollinations'][target_key] = self._to_bool(user_config[source_key])
+
+        if user_config.get('gemini_image_api_key') is not None:
+            self._config['gemini']['api_key'] = user_config['gemini_image_api_key']
+        if user_config.get('gemini_image_api_base') is not None:
+            self._config['gemini']['api_base'] = user_config['gemini_image_api_base']
+        if user_config.get('gemini_image_model') is not None:
+            self._config['gemini']['model'] = user_config['gemini_image_model']
+
+        if user_config.get('openai_image_api_key') is not None:
+            self._config['openai_image']['api_key'] = user_config['openai_image_api_key']
+        if user_config.get('openai_image_api_base') is not None:
+            self._config['openai_image']['api_base'] = user_config['openai_image_api_base']
+        if user_config.get('openai_image_model') is not None:
+            self._config['openai_image']['model'] = user_config['openai_image_model']
+        if user_config.get('openai_image_quality') is not None:
+            self._config['openai_image']['default_quality'] = user_config['openai_image_quality']
+
+        if user_config.get('unsplash_access_key') is not None:
+            self._config['unsplash']['api_key'] = user_config['unsplash_access_key']
+        if user_config.get('pixabay_api_key') is not None:
+            self._config['pixabay']['api_key'] = user_config['pixabay_api_key']
+
+        if user_config.get('searxng_host') is not None:
+            self._config['searxng']['host'] = user_config['searxng_host']
+        if user_config.get('searxng_max_results') is not None:
+            self._config['searxng']['per_page'] = int(user_config['searxng_max_results'])
+        if user_config.get('searxng_language') is not None:
+            self._config['searxng']['language'] = user_config['searxng_language']
+        if user_config.get('searxng_timeout') is not None:
+            self._config['searxng']['timeout'] = int(user_config['searxng_timeout'])
     
     def _load_env_config(self):
         """从环境变量加载配置"""
@@ -412,20 +523,8 @@ class ImageServiceConfig:
         if not self.is_provider_configured(provider):
             return False
 
-        # 获取默认网络搜索提供商配置
-        try:
-            from ...config_service import get_config_service
-            config_service = get_config_service()
-            all_config = config_service.get_all_config()
-            default_provider = all_config.get('default_network_search_provider', 'unsplash')
-
-            # 如果是默认提供商，则启用
-            return provider.lower() == default_provider.lower()
-
-        except Exception as e:
-            logger.warning(f"Failed to get default network search provider config: {e}")
-            # 如果获取配置失败，回退到检查API密钥
-            return self.is_provider_configured(provider)
+        default_provider = str(self._config.get('default_network_search_provider', 'unsplash') or 'unsplash')
+        return provider.lower() == default_provider.lower()
     
     def get_configured_providers(self) -> List[str]:
         """获取已配置的提供者列表"""
@@ -508,6 +607,9 @@ image_config = ImageServiceConfig()
 
 def get_image_config() -> ImageServiceConfig:
     """获取图片服务配置实例"""
+    actor_config = get_current_actor_all_config()
+    if actor_config is not None:
+        return ImageServiceConfig(load_env_config=False, user_config=actor_config)
     return image_config
 
 
@@ -518,9 +620,9 @@ def update_image_config(updates: Dict[str, Any]):
 
 def get_provider_config(provider: str) -> Dict[str, Any]:
     """获取特定提供者的配置"""
-    return image_config.get_provider_config(provider)
+    return get_image_config().get_provider_config(provider)
 
 
 def is_provider_configured(provider: str) -> bool:
     """检查提供者是否已配置"""
-    return image_config.is_provider_configured(provider)
+    return get_image_config().is_provider_configured(provider)

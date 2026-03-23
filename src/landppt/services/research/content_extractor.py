@@ -16,6 +16,7 @@ from bs4 import BeautifulSoup, Comment
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 from ...core.config import ai_config
+from ..user_config_service import get_current_actor_all_config
 
 logger = logging.getLogger(__name__)
 
@@ -48,8 +49,6 @@ class WebContentExtractor:
     """Web content extraction pipeline using BeautifulSoup"""
     
     def __init__(self):
-        self.timeout = ai_config.research_extraction_timeout
-        self.max_content_length = ai_config.research_max_content_length
         self.user_agent = "LandPPT Research Bot 1.0"
         
         # Content selectors for different types of content
@@ -73,7 +72,32 @@ class WebContentExtractor:
         }
         
         # Text splitter for long content
-        self.text_splitter = RecursiveCharacterTextSplitter(
+    def _get_runtime_config(self) -> Dict[str, Any]:
+        actor_config = get_current_actor_all_config()
+        if actor_config is not None:
+            return {
+                "timeout": actor_config.get("research_extraction_timeout", ai_config.research_extraction_timeout),
+                "max_content_length": actor_config.get(
+                    "research_max_content_length",
+                    ai_config.research_max_content_length,
+                ),
+            }
+        return {
+            "timeout": ai_config.research_extraction_timeout,
+            "max_content_length": ai_config.research_max_content_length,
+        }
+
+    @property
+    def timeout(self) -> int:
+        return int(self._get_runtime_config()["timeout"])
+
+    @property
+    def max_content_length(self) -> int:
+        return int(self._get_runtime_config()["max_content_length"])
+
+    @property
+    def text_splitter(self) -> RecursiveCharacterTextSplitter:
+        return RecursiveCharacterTextSplitter(
             chunk_size=self.max_content_length,
             chunk_overlap=200,
             length_function=len,

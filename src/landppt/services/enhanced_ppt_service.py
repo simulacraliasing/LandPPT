@@ -33,6 +33,7 @@ from .research.enhanced_report_generator import EnhancedReportGenerator
 from .pyppeteer_pdf_converter import get_pdf_converter
 from .image.image_service import ImageService
 from .image.adapters.ppt_prompt_adapter import PPTSlideContext
+from .user_config_service import get_current_actor_all_config, load_current_actor_value
 from ..utils.thread_pool import run_blocking_io, to_thread
 
 # Configure logger for this module
@@ -109,8 +110,7 @@ class EnhancedPPTService(PPTService):
     @property
     def ai_provider(self):
         """Dynamically get AI provider to ensure latest config"""
-        provider_name = self.provider_name or ai_config.default_ai_provider
-        return get_ai_provider(provider_name)
+        return get_ai_provider(self.provider_name)
 
     def _initialize_research_services(self):
         """Initialize enhanced research service"""
@@ -161,7 +161,7 @@ class EnhancedPPTService(PPTService):
             else:
                 logger.warning("No image providers configured. Please set API keys in environment variables.")
 
-            self.image_service = ImageService(image_config)
+            self.image_service = ImageService(image_config, config_manager=config_manager)
             # 异步初始化图片服务
             import asyncio
             if asyncio.get_event_loop().is_running():
@@ -199,17 +199,65 @@ class EnhancedPPTService(PPTService):
 
     def _get_current_ai_config(self, role: str = "default"):
         """获取当前最新的AI配置"""
-        role_settings = ai_config.get_model_config_for_role(role, provider_override=self.provider_name)
+        role_settings = self._get_runtime_role_settings(role)
+        generation_params = self._get_runtime_generation_params()
         return {
             "llm_model": role_settings.get("model"),
             "llm_provider": role_settings.get("provider"),
-            "temperature": getattr(ai_config, 'temperature', 0.7),
-            "max_tokens": getattr(ai_config, 'max_tokens', 2000)
+            "temperature": generation_params["temperature"],
+            "max_tokens": generation_params["max_tokens"]
         }
 
     def _get_role_provider(self, role: str):
         """获取指定任务角色的提供者和配置"""
         return get_role_provider(role, provider_override=self.provider_name)
+
+    def _get_runtime_role_settings(self, role: str = "default") -> Dict[str, Optional[str]]:
+        role_settings = load_current_actor_value(
+            lambda service, actor: service.get_model_config_for_role(
+                actor,
+                role,
+                provider_override=self.provider_name,
+            )
+        )
+        if role_settings is not None:
+            return role_settings
+        return ai_config.get_model_config_for_role(role, provider_override=self.provider_name)
+
+    def _get_runtime_provider_config(self, provider_name: Optional[str]) -> Dict[str, Any]:
+        provider_config = load_current_actor_value(
+            lambda service, actor: service.get_provider_config(actor, provider_name)
+        )
+        if provider_config is not None:
+            return provider_config
+        return ai_config.get_provider_config(provider_name)
+
+    def _get_runtime_generation_params(
+        self,
+        *,
+        max_tokens_cap: Optional[int] = None,
+        temperature_offset: float = 0.0,
+        temperature_multiplier: float = 1.0,
+        temperature_floor: Optional[float] = None,
+        temperature_ceiling: Optional[float] = None,
+    ) -> Dict[str, float]:
+        actor_config = get_current_actor_all_config() or {}
+        max_tokens = int(actor_config.get("max_tokens", ai_config.max_tokens))
+        temperature = float(actor_config.get("temperature", ai_config.temperature))
+
+        if max_tokens_cap is not None:
+            max_tokens = min(max_tokens, max_tokens_cap)
+
+        temperature = (temperature * temperature_multiplier) + temperature_offset
+        if temperature_floor is not None:
+            temperature = max(temperature_floor, temperature)
+        if temperature_ceiling is not None:
+            temperature = min(temperature_ceiling, temperature)
+
+        return {
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+        }
 
     async def _text_completion_for_role(self, role: str, *, prompt: str, **kwargs):
         """调用指定角色的模型进行文本补全"""
@@ -254,8 +302,9 @@ class EnhancedPPTService(PPTService):
             import os
             # MinerU(Magic-PDF) relies on environment variables. Ensure they are set from the latest app config
             # so summeryanyfile can actually call the MinerU API when magic_pdf mode is enabled.
-            mineru_api_key = getattr(ai_config, "mineru_api_key", None)
-            mineru_base_url = getattr(ai_config, "mineru_base_url", None)
+            actor_config = get_current_actor_all_config() or {}
+            mineru_api_key = actor_config.get("mineru_api_key", getattr(ai_config, "mineru_api_key", None))
+            mineru_base_url = actor_config.get("mineru_base_url", getattr(ai_config, "mineru_base_url", None))
             if mineru_api_key:
                 os.environ["MINERU_API_KEY"] = str(mineru_api_key)
                 masked = ("***" + str(mineru_api_key)[-4:]) if len(str(mineru_api_key)) > 4 else "***"
@@ -265,9 +314,9 @@ class EnhancedPPTService(PPTService):
                 logger.info(f"已配置MinerU Base URL: {mineru_base_url}")
 
             # 获取当前角色的配置
-            role_settings = ai_config.get_model_config_for_role(role, provider_override=self.provider_name)
+            role_settings = self._get_runtime_role_settings(role)
             current_provider = role_settings.get("provider")
-            provider_config = ai_config.get_provider_config(current_provider).copy()
+            provider_config = self._get_runtime_provider_config(current_provider).copy()
             if role_settings.get("model"):
                 provider_config["model"] = role_settings["model"]
 
@@ -515,10 +564,11 @@ class EnhancedPPTService(PPTService):
             prompt = self._create_outline_prompt(request, research_context, page_count_settings)
 
             # Generate outline using AI
+            generation_params = self._get_runtime_generation_params()
             response = await self._text_completion_for_role("outline",
                 prompt=prompt,
-                max_tokens=ai_config.max_tokens,
-                temperature=ai_config.temperature
+                max_tokens=generation_params["max_tokens"],
+                temperature=generation_params["temperature"]
             )
 
             # Parse AI response to create structured outline
@@ -620,11 +670,11 @@ class EnhancedPPTService(PPTService):
         """Generate slide content using AI"""
         try:
             prompt = self._create_slide_content_prompt(slide_title, scenario, topic, language)
-            
+            generation_params = self._get_runtime_generation_params()
             response = await self._text_completion_for_role("slide_generation",
                 prompt=prompt,
-                max_tokens=ai_config.max_tokens,  # Use smaller limit for slide content
-                temperature=ai_config.temperature
+                max_tokens=generation_params["max_tokens"],
+                temperature=generation_params["temperature"]
             )
             
             return response.content.strip()
@@ -638,11 +688,14 @@ class EnhancedPPTService(PPTService):
         """Enhance existing content using AI"""
         try:
             prompt = self._create_enhancement_prompt(content, scenario, language)
-            
+            generation_params = self._get_runtime_generation_params(
+                temperature_offset=-0.1,
+                temperature_floor=0.1,
+            )
             response = await self._text_completion_for_role("outline",
                 prompt=prompt,
-                max_tokens=ai_config.max_tokens,  # Use smaller limit for content enhancement
-                temperature=max(ai_config.temperature - 0.1, 0.1)  # Slightly lower temperature for enhancement
+                max_tokens=generation_params["max_tokens"],
+                temperature=generation_params["temperature"]
             )
             
             return response.content.strip()
@@ -1153,11 +1206,12 @@ Please fully utilize the above research information to enrich the PPT content, e
 请根据以上信息完成当前阶段的任务。
 """
 
+            generation_params = self._get_runtime_generation_params()
             response = await self._text_completion_for_role("default",
                 prompt=context,
                 system_prompt=system_prompt,
-                max_tokens=ai_config.max_tokens,
-                temperature=ai_config.temperature
+                max_tokens=generation_params["max_tokens"],
+                temperature=generation_params["temperature"]
             )
 
             return {"message": response.content}
@@ -1518,10 +1572,11 @@ Please fully utilize the above research information to enrich the PPT content, e
 
             # Generate outline content directly without initial message
             try:
+                generation_params = self._get_runtime_generation_params()
                 response = await self._text_completion_for_role("outline",
                     prompt=prompt,
-                    max_tokens=ai_config.max_tokens,
-                    temperature=ai_config.temperature
+                    max_tokens=generation_params["max_tokens"],
+                    temperature=generation_params["temperature"]
                 )
 
                 # Get the AI response content
@@ -1807,10 +1862,11 @@ Please fully utilize the above research information to enrich the PPT content, e
             repair_prompt = self._build_repair_prompt(outline_data, validation_errors, confirmed_requirements)
 
             # 调用AI进行修复
+            generation_params = self._get_runtime_generation_params()
             response = await self._text_completion_for_role("outline",
                 prompt=repair_prompt,
-                max_tokens=ai_config.max_tokens,
-                temperature=0.7  
+                max_tokens=generation_params["max_tokens"],
+                temperature=max(0.7, generation_params["temperature"])
             )
 
             # 解析AI返回的修复结果
@@ -2601,11 +2657,12 @@ Please fully utilize the above research information to enrich the PPT content, e
                 page_count_mode=page_count_mode
             )
 
+            generation_params = self._get_runtime_generation_params()
             response = await self._text_completion_for_role("outline",
                 prompt=context,
                 system_prompt=system_prompt,
-                max_tokens=ai_config.max_tokens,
-                temperature=ai_config.temperature
+                max_tokens=generation_params["max_tokens"],
+                temperature=generation_params["temperature"]
             )
 
             # Try to parse and store the outline
@@ -3485,11 +3542,12 @@ Please fully utilize the above research information to enrich the PPT content, e
             subtask=subtask
         )
 
+        generation_params = self._get_runtime_generation_params()
         response = await self._text_completion_for_role("default",
             prompt=context,
             system_prompt=system_prompt,
-            max_tokens=ai_config.max_tokens,
-            temperature=ai_config.temperature
+            max_tokens=generation_params["max_tokens"],
+            temperature=generation_params["temperature"]
         )
 
         return response.content
@@ -3688,10 +3746,11 @@ Please fully utilize the above research information to enrich the PPT content, e
             prompt = prompts_manager.get_style_genes_extraction_prompt(template_html)
 
             # 调用AI分析
+            generation_params = self._get_runtime_generation_params()
             response = await self._text_completion_for_role("creative",
                 prompt=prompt,
-                max_tokens=ai_config.max_tokens,
-                temperature=0.3
+                max_tokens=generation_params["max_tokens"],
+                temperature=min(0.3, generation_params["temperature"])
             )
 
             ai_genes = response.content.strip()
@@ -3826,10 +3885,11 @@ Please fully utilize the above research information to enrich the PPT content, e
             prompt = prompts_manager.get_unified_design_guide_prompt(slide_data, page_number, total_pages)
 
             # 调用AI生成指导
+            generation_params = self._get_runtime_generation_params()
             response = await self._text_completion_for_role("creative",
                 prompt=prompt,
-                max_tokens=ai_config.max_tokens,
-                temperature=0.7  # 适中温度平衡创意性和实用性
+                max_tokens=generation_params["max_tokens"],
+                temperature=max(0.7, generation_params["temperature"])
             )
 
             ai_guide = response.content.strip()
@@ -4382,11 +4442,14 @@ Please fully utilize the above research information to enrich the PPT content, e
                 # Use the existing ai_config from imports
 
                 # Generate HTML
+                generation_params = self._get_runtime_generation_params(
+                    temperature_floor=0.1,
+                )
                 response = await self._text_completion_for_role("slide_generation",
                     prompt=retry_context,
                     system_prompt=system_prompt,
-                    max_tokens=ai_config.max_tokens,  # Increase token limit for retries
-                    temperature=max(0.1, ai_config.temperature)  # Reduce temperature for retries
+                    max_tokens=generation_params["max_tokens"],
+                    temperature=generation_params["temperature"]
                 )
 
                 # Clean and extract HTML
@@ -4900,11 +4963,17 @@ Please fully utilize the above research information to enrich the PPT content, e
             repair_response = None
             for attempt in range(3):
                 try:
+                    generation_params = self._get_runtime_generation_params(
+                        max_tokens_cap=4000,
+                        temperature_multiplier=0.5,
+                        temperature_floor=0.1,
+                        temperature_ceiling=0.5,
+                    )
                     repair_response = await self._text_completion_for_role(
                         "slide_generation",
                         prompt=repair_prompt,
-                        max_tokens=min(ai_config.max_tokens, 4000),
-                        temperature=min(0.5, max(0.1, ai_config.temperature * 0.5))
+                        max_tokens=generation_params["max_tokens"],
+                        temperature=generation_params["temperature"]
                     )
                     if repair_response and getattr(repair_response, "content", None):
                         break

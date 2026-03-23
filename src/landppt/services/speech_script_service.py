@@ -15,6 +15,7 @@ from ..ai.providers import get_ai_provider, get_role_provider
 from ..core.config import ai_config
 from ..api.models import PPTProject
 from .progress_tracker import progress_tracker
+from .user_config_service import get_current_actor_all_config, load_current_actor_value
 
 logger = logging.getLogger(__name__)
 
@@ -98,14 +99,31 @@ class SpeechScriptService:
             logger.warning(f"Failed to load provider for speech script role, fallback to default provider: {e}")
             try:
                 self.ai_provider = get_ai_provider()
-                self.provider_settings = {
-                    "provider": ai_config.default_ai_provider,
-                    "model": ai_config.get_provider_config().get("model")
-                }
+                self.provider_settings = self._get_runtime_role_settings("speech_script")
             except Exception as fallback_error:
                 logger.error(f"Failed to initialize AI provider: {fallback_error}")
                 self.ai_provider = None
                 self.provider_settings = None
+
+    def _get_runtime_role_settings(self, role: str) -> Dict[str, Optional[str]]:
+        role_settings = load_current_actor_value(
+            lambda service, actor: service.get_model_config_for_role(actor, role)
+        )
+        if role_settings is not None:
+            return role_settings
+        return ai_config.get_model_config_for_role(role)
+
+    def _get_runtime_generation_params(self) -> Dict[str, Any]:
+        actor_config = get_current_actor_all_config()
+        if actor_config is not None:
+            return {
+                "max_tokens": actor_config.get("max_tokens", ai_config.max_tokens),
+                "temperature": actor_config.get("temperature", ai_config.temperature),
+            }
+        return {
+            "max_tokens": ai_config.max_tokens,
+            "temperature": ai_config.temperature,
+        }
     
     async def generate_single_slide_script(
         self,
@@ -529,11 +547,12 @@ class SpeechScriptService:
         )
         
         # Generate using AI
+        runtime_params = self._get_runtime_generation_params()
         response = await self.ai_provider.text_completion(
             prompt=prompt,
             **self._build_request_kwargs(
-                max_tokens=ai_config.max_tokens,
-                temperature=0.7
+                max_tokens=runtime_params["max_tokens"],
+                temperature=runtime_params["temperature"]
             )
         )
         
@@ -741,11 +760,12 @@ class SpeechScriptService:
             project_info, customization_dict
         )
 
+        runtime_params = self._get_runtime_generation_params()
         response = await self.ai_provider.text_completion(
             prompt=prompt,
             **self._build_request_kwargs(
-                max_tokens=ai_config.max_tokens // 2,
-                temperature=0.7
+                max_tokens=runtime_params["max_tokens"] // 2,
+                temperature=runtime_params["temperature"]
             )
         )
 
@@ -775,18 +795,19 @@ class SpeechScriptService:
             project_info, customization_dict
         )
 
+        runtime_params = self._get_runtime_generation_params()
         response = await self.ai_provider.text_completion(
             prompt=prompt,
             **self._build_request_kwargs(
-                max_tokens=ai_config.max_tokens // 2,
-                temperature=0.7
+                max_tokens=runtime_params["max_tokens"] // 2,
+                temperature=runtime_params["temperature"]
             )
         )
+
+        return response.content.strip()
 
     def _build_request_kwargs(self, **kwargs) -> Dict[str, Any]:
         """Merge base kwargs with role-specific model override if configured."""
         if self.provider_settings and self.provider_settings.get("model"):
             kwargs.setdefault("model", self.provider_settings["model"])
         return kwargs
-
-        return response.content.strip()

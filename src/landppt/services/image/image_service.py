@@ -13,7 +13,7 @@ from .models import (
     ImageSearchResult, ImageOperationResult, ImageProcessingOptions,
     ImageSourceType, ImageProvider
 )
-from .providers.base import provider_registry, ImageSearchProvider, ImageGenerationProvider, LocalStorageProvider
+from .providers.base import ProviderRegistry, ImageSearchProvider, ImageGenerationProvider, LocalStorageProvider
 from .processors.image_processor import ImageProcessor
 from .cache.image_cache import ImageCacheManager
 from .matching.image_matcher import ImageMatcher
@@ -25,20 +25,10 @@ logger = logging.getLogger(__name__)
 class ImageService:
     """图片服务主类"""
 
-    _instance = None
-    _class_initialized = False
-
-    def __new__(cls, config: Dict[str, Any]):
-        if cls._instance is None:
-            cls._instance = super(ImageService, cls).__new__(cls)
-        return cls._instance
-
-    def __init__(self, config: Dict[str, Any]):
-        # 避免重复初始化
-        if self._class_initialized:
-            return
-
+    def __init__(self, config: Dict[str, Any], config_manager=None):
         self.config = config
+        self.config_manager = config_manager
+        self.provider_registry = ProviderRegistry()
 
         # 初始化组件
         self.processor = ImageProcessor(config.get('processing', {}))
@@ -52,8 +42,6 @@ class ImageService:
         # 搜索去重：防止重复搜索
         self._active_searches = {}  # query -> Future
         self._search_lock = asyncio.Lock()
-
-        ImageService._class_initialized = True
 
     async def initialize(self):
         """初始化服务"""
@@ -74,15 +62,20 @@ class ImageService:
     async def _initialize_providers(self):
         """初始化图片提供者"""
         try:
+            config_manager = self.config_manager
+            if config_manager is None:
+                from .config.image_config import get_image_config
+                config_manager = get_image_config()
+
             # 检查是否已经初始化过本地存储提供者
-            existing_storage = provider_registry.get_storage_providers(enabled_only=False)
+            existing_storage = self.provider_registry.get_storage_providers(enabled_only=False)
             if not existing_storage:
                 # 初始化本地存储提供者（总是注册）
                 from .providers.local_storage_provider import FileSystemStorageProvider
 
                 storage_config = self.config.get('storage', {})
                 storage_provider = FileSystemStorageProvider(storage_config)
-                provider_registry.register(storage_provider)
+                self.provider_registry.register(storage_provider)
                 logger.debug("Local storage provider registered")
             else:
                 logger.debug("Local storage provider already registered")
@@ -92,76 +85,71 @@ class ImageService:
             from .providers.stable_diffusion_provider import StableDiffusionProvider
             from .providers.silicon_flow_provider import SiliconFlowProvider
             from .providers.pollinations_provider import PollinationsProvider
-            from .config.image_config import is_provider_configured
 
             # 注册DALL-E提供者
-            if is_provider_configured('dalle'):
+            if config_manager.is_provider_configured('dalle'):
                 dalle_config = self.config.get('dalle', {})
                 dalle_provider = DalleProvider(dalle_config)
-                provider_registry.register(dalle_provider)
+                self.provider_registry.register(dalle_provider)
                 logger.debug("DALL-E provider registered")
             else:
                 logger.debug("DALL-E API key not configured, skipping provider registration")
 
             # 注册Stable Diffusion提供者
-            if is_provider_configured('stable_diffusion'):
+            if config_manager.is_provider_configured('stable_diffusion'):
                 sd_config = self.config.get('stable_diffusion', {})
                 sd_provider = StableDiffusionProvider(sd_config)
-                provider_registry.register(sd_provider)
+                self.provider_registry.register(sd_provider)
                 logger.debug("Stable Diffusion provider registered")
             else:
                 logger.debug("Stable Diffusion API key not configured, skipping provider registration")
 
             # 注册SiliconFlow提供者
-            if is_provider_configured('siliconflow'):
+            if config_manager.is_provider_configured('siliconflow'):
                 sf_config = self.config.get('siliconflow', {})
                 sf_provider = SiliconFlowProvider(sf_config)
-                provider_registry.register(sf_provider)
+                self.provider_registry.register(sf_provider)
                 logger.debug("SiliconFlow provider registered")
             else:
                 logger.debug("SiliconFlow API key not configured, skipping provider registration")
 
             # 注册Pollinations提供者
-            if is_provider_configured('pollinations'):
+            if config_manager.is_provider_configured('pollinations'):
                 pollinations_config = self.config.get('pollinations', {})
                 pollinations_provider = PollinationsProvider(pollinations_config)
-                provider_registry.register(pollinations_provider)
+                self.provider_registry.register(pollinations_provider)
                 logger.debug("Pollinations provider registered")
             else:
                 logger.debug("Pollinations provider not configured, skipping provider registration")
 
             # 注册Gemini图片生成提供者
-            if is_provider_configured('gemini'):
+            if config_manager.is_provider_configured('gemini'):
                 from .providers.gemini_provider import GeminiImageProvider
                 gemini_config = self.config.get('gemini', {})
                 gemini_provider = GeminiImageProvider(gemini_config)
-                provider_registry.register(gemini_provider)
+                self.provider_registry.register(gemini_provider)
                 logger.debug("Gemini image provider registered")
             else:
                 logger.debug("Gemini API key not configured, skipping provider registration")
 
             # 注册OpenAI图片生成提供者
-            if is_provider_configured('openai_image'):
+            if config_manager.is_provider_configured('openai_image'):
                 from .providers.openai_image_provider import OpenAIImageProvider
                 openai_image_config = self.config.get('openai_image', {})
                 openai_image_provider = OpenAIImageProvider(openai_image_config)
-                provider_registry.register(openai_image_provider)
+                self.provider_registry.register(openai_image_provider)
                 logger.debug("OpenAI image provider registered")
             else:
                 logger.debug("OpenAI Image API key not configured, skipping provider registration")
-
-            # 初始化网络搜索提供者
-            from .config.image_config import ImageServiceConfig
-            config_manager = ImageServiceConfig()
 
             # 注册Unsplash提供者
             if config_manager.should_enable_search_provider('unsplash'):
                 unsplash_config = self.config.get('unsplash', {})
                 from .providers.unsplash_provider import UnsplashSearchProvider
                 unsplash_provider = UnsplashSearchProvider(unsplash_config)
-                provider_registry.register(unsplash_provider)
+                self.provider_registry.register(unsplash_provider)
                 logger.debug("Unsplash search provider registered (default provider)")
-            elif is_provider_configured('unsplash'):
+            elif config_manager.is_provider_configured('unsplash'):
                 logger.debug("Unsplash API configured but not set as default network search provider")
             else:
                 logger.debug("Unsplash API key not configured, skipping provider registration")
@@ -171,9 +159,9 @@ class ImageService:
                 pixabay_config = self.config.get('pixabay', {})
                 from .providers.pixabay_provider import PixabaySearchProvider
                 pixabay_provider = PixabaySearchProvider(pixabay_config)
-                provider_registry.register(pixabay_provider)
+                self.provider_registry.register(pixabay_provider)
                 logger.debug("Pixabay search provider registered (default provider)")
-            elif is_provider_configured('pixabay'):
+            elif config_manager.is_provider_configured('pixabay'):
                 logger.debug("Pixabay API configured but not set as default network search provider")
 
             # 注册SearXNG提供者
@@ -181,15 +169,15 @@ class ImageService:
                 searxng_config = self.config.get('searxng', {})
                 from .providers.searxng_image_provider import SearXNGSearchProvider
                 searxng_provider = SearXNGSearchProvider(searxng_config)
-                provider_registry.register(searxng_provider)
+                self.provider_registry.register(searxng_provider)
                 logger.debug("SearXNG search provider registered (default provider)")
-            elif is_provider_configured('searxng'):
+            elif config_manager.is_provider_configured('searxng'):
                 logger.debug("SearXNG host configured but not set as default network search provider")
 
             # 统计已注册的提供者数量
-            total_providers = (len(provider_registry.get_generation_providers()) +
-                             len(provider_registry.get_search_providers()) +
-                             len(provider_registry.get_storage_providers()))
+            total_providers = (len(self.provider_registry.get_generation_providers()) +
+                             len(self.provider_registry.get_search_providers()) +
+                             len(self.provider_registry.get_storage_providers()))
             logger.debug(f"Initialized {total_providers} image providers")
 
         except Exception as e:
@@ -198,11 +186,11 @@ class ImageService:
     def _sort_providers_by_preference(self, providers: List[ImageSearchProvider]) -> List[ImageSearchProvider]:
         """根据默认配置对搜索提供者进行排序"""
         try:
-            # 获取默认网络搜索提供商配置
-            from ..config_service import get_config_service
-            config_service = get_config_service()
-            all_config = config_service.get_all_config()
-            default_provider = all_config.get('default_network_search_provider', 'unsplash')
+            default_provider = 'unsplash'
+            if self.config_manager is not None:
+                default_provider = str(
+                    self.config_manager.get_config().get('default_network_search_provider', 'unsplash') or 'unsplash'
+                )
 
             # 将默认提供者排在前面
             preferred_providers = []
@@ -256,7 +244,7 @@ class ImageService:
 
         try:
             # 获取启用的搜索提供者
-            search_providers = provider_registry.get_search_providers()
+            search_providers = self.provider_registry.get_search_providers()
             
             if not search_providers:
                 return ImageSearchResult(
@@ -421,7 +409,7 @@ class ImageService:
         
         try:
             # 获取生成提供者
-            generation_providers = provider_registry.get_generation_providers()
+            generation_providers = self.provider_registry.get_generation_providers()
             
             # 选择提供者
             provider = None
@@ -467,7 +455,7 @@ class ImageService:
         
         try:
             # 获取本地存储提供者
-            storage_providers = provider_registry.get_storage_providers()
+            storage_providers = self.provider_registry.get_storage_providers()
             
             if not storage_providers:
                 return ImageOperationResult(
@@ -512,7 +500,7 @@ class ImageService:
                         return image_info
             
             # 如果缓存中没有，尝试从存储提供者获取
-            storage_providers = provider_registry.get_storage_providers()
+            storage_providers = self.provider_registry.get_storage_providers()
             for provider in storage_providers:
                 image_info = await provider.get_image(image_id)
                 if image_info:
@@ -925,7 +913,7 @@ class ImageService:
     
     async def health_check(self) -> Dict[str, Any]:
         """健康检查"""
-        provider_health = await provider_registry.health_check_all()
+        provider_health = await self.provider_registry.health_check_all()
         cache_stats = await self.get_cache_stats()
         
         return {
@@ -1007,16 +995,10 @@ class ImageService:
         return await self.ppt_adapter.generate_image_prompt(slide_context)
 
 
-# 全局图片服务实例
-_global_image_service = None
-
-
 def get_image_service() -> ImageService:
-    """获取全局图片服务实例"""
-    global _global_image_service
-    if _global_image_service is None:
-        from .config.image_config import get_image_config
-        config_manager = get_image_config()
-        config = config_manager.get_config()
-        _global_image_service = ImageService(config)
-    return _global_image_service
+    """获取当前请求/用户作用域下的图片服务实例"""
+    from .config.image_config import get_image_config
+
+    config_manager = get_image_config()
+    config = config_manager.get_config()
+    return ImageService(config, config_manager=config_manager)

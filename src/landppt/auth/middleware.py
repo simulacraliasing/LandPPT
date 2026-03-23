@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 import logging
 
 from .auth_service import get_auth_service, AuthService
+from .project_access import set_current_actor, reset_current_actor
 from ..database.database import get_db
 from ..database.models import User
 
@@ -24,8 +25,10 @@ class AuthMiddleware:
         self.public_paths = {
             "/",
             "/auth/login",
+            "/auth/register",
             "/auth/logout",
             "/api/auth/login",
+            "/api/auth/register/send-code",
             "/api/auth/logout",
             "/api/auth/check",
             "/docs",
@@ -109,10 +112,14 @@ class AuthMiddleware:
 
                 # Add user to request state
                 request.state.user = user
+                actor_token = set_current_actor(user)
 
                 # Continue with request
-                response = await call_next(request)
-                return response
+                try:
+                    response = await call_next(request)
+                    return response
+                finally:
+                    reset_current_actor(actor_token)
 
             finally:
                 db.close()

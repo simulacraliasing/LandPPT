@@ -339,6 +339,99 @@
     .modal-btn-outline:hover {
         background: var(--surface-subtle);
     }
+
+    .member-section {
+        margin-top: 40px;
+    }
+
+    .member-panel {
+        background: white;
+        border-radius: 15px;
+        padding: 30px;
+        box-shadow: 0 4px 15px rgba(0, 0, 0, 0.1);
+    }
+
+    .member-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        flex-wrap: wrap;
+        margin-bottom: 20px;
+    }
+
+    .member-role-badge {
+        display: inline-flex;
+        align-items: center;
+        padding: 4px 10px;
+        border-radius: 999px;
+        background: var(--surface-subtle);
+        color: var(--text-primary);
+        font-size: 0.85rem;
+        font-weight: 600;
+    }
+
+    .member-list {
+        display: grid;
+        gap: 12px;
+    }
+
+    .member-item {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        padding: 14px 16px;
+        background: var(--surface-muted);
+        border-radius: 10px;
+        border: 1px solid var(--glass-border);
+    }
+
+    .member-meta {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+    }
+
+    .member-email {
+        color: var(--text-secondary);
+        font-size: 0.92rem;
+    }
+
+    .member-actions {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex-wrap: wrap;
+    }
+
+    .member-form {
+        display: flex;
+        gap: 12px;
+        flex-wrap: wrap;
+        margin: 20px 0 16px;
+    }
+
+    .member-form input,
+    .member-form select {
+        min-height: 42px;
+        padding: 0 12px;
+        border: 1px solid var(--glass-border);
+        border-radius: 10px;
+        background: white;
+        color: var(--text-primary);
+    }
+
+    .member-empty,
+    .member-feedback {
+        color: var(--text-secondary);
+        font-size: 0.95rem;
+        margin: 0;
+    }
+
+    .member-feedback.is-error {
+        color: #b42318;
+    }
 </style>
 {% endblock %}
 
@@ -709,6 +802,55 @@
     </div>
     {% endif %}
 
+    <div class="member-section">
+        <h3 class="section-heading" style="text-align: center;">项目成员</h3>
+
+        <div class="member-panel">
+            <div class="member-header">
+                <div>
+                    <h4 style="color: var(--text-primary); margin: 0 0 8px 0;">协作权限</h4>
+                    <p style="color: var(--text-secondary); margin: 0;">按项目隔离成员访问，仅项目负责人可管理成员。</p>
+                </div>
+                <span class="member-role-badge">当前权限：{{ current_project_role or 'viewer' }}</span>
+            </div>
+
+            {% if can_manage_members %}
+            <form class="member-form" onsubmit="return submitProjectMember(event)">
+                <input id="memberEmailInput" type="email" placeholder="成员邮箱（如 user@shanshui.org）" required>
+                <select id="memberRoleInput">
+                    <option value="viewer">viewer（只读）</option>
+                    <option value="editor">editor（可编辑）</option>
+                </select>
+                <button type="submit" class="btn btn-primary">添加成员</button>
+            </form>
+            <p id="memberFeedback" class="member-feedback"></p>
+            {% endif %}
+
+            <div id="projectMemberList" class="member-list">
+                {% if project_members %}
+                {% for member in project_members %}
+                <div class="member-item">
+                    <div class="member-meta">
+                        <strong style="color: var(--text-primary);">{{ member.username }}</strong>
+                        <span class="member-email">{{ member.email or '未设置邮箱' }}</span>
+                    </div>
+                    <div class="member-actions">
+                        <span class="member-role-badge">{{ member.role }}</span>
+                        {% if can_manage_members and member.role != 'owner' %}
+                        <button type="button" class="btn btn-danger btn-sm" onclick="removeProjectMember({{ member.user_id }}, '{{ member.username }}')">
+                            移除
+                        </button>
+                        {% endif %}
+                    </div>
+                </div>
+                {% endfor %}
+                {% else %}
+                <p class="member-empty">当前还没有额外协作者。</p>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+
     <!-- Version History -->
     {% if versions %}
     <div style="margin-top: 40px;">
@@ -760,10 +902,80 @@
         const projectId = '{{ project.project_id }}';
         let projectOutline = {{ project.outline | tojson if project.outline else 'null' }};
         let projectSlides = {{ project.outline.get('slides', []) | tojson if project.outline else '[]' }};
+        const canManageMembers = {{ 'true' if can_manage_members else 'false' }};
 
         function updateOutlineInMemory(outlineData) {
             projectOutline = outlineData;
             projectSlides = Array.isArray(outlineData?.slides) ? outlineData.slides : [];
+        }
+
+        function setMemberFeedback(message, isError = false) {
+            const feedback = document.getElementById('memberFeedback');
+            if (!feedback) return;
+            feedback.textContent = message || '';
+            feedback.classList.toggle('is-error', Boolean(message) && isError);
+        }
+
+        async function submitProjectMember(event) {
+            event.preventDefault();
+            if (!canManageMembers) return false;
+
+            const emailInput = document.getElementById('memberEmailInput');
+            const roleInput = document.getElementById('memberRoleInput');
+            const email = emailInput?.value?.trim();
+            const role = roleInput?.value || 'viewer';
+
+            if (!email) {
+                setMemberFeedback('请输入成员邮箱', true);
+                return false;
+            }
+
+            setMemberFeedback('正在添加成员...');
+
+            try {
+                const response = await fetch(`/api/projects/${projectId}/members`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({ email, role })
+                });
+                const result = await response.json();
+
+                if (!response.ok) {
+                    throw new Error(result.detail || result.message || '添加成员失败');
+                }
+
+                setMemberFeedback(`已添加 ${result.member.email}`);
+                window.location.reload();
+            } catch (error) {
+                setMemberFeedback(error.message || '添加成员失败', true);
+            }
+
+            return false;
+        }
+
+        async function removeProjectMember(memberUserId, username) {
+            if (!canManageMembers) return;
+            if (!confirm(`确定要移除成员 ${username} 吗？`)) return;
+
+            setMemberFeedback(`正在移除 ${username}...`);
+
+            try {
+                const response = await fetch(`/api/projects/${projectId}/members/${memberUserId}`, {
+                    method: 'DELETE'
+                });
+                const result = await response.json();
+
+                if (!response.ok) {
+                    throw new Error(result.detail || result.message || '移除成员失败');
+                }
+
+                setMemberFeedback(result.message || '成员已移除');
+                window.location.reload();
+            } catch (error) {
+                setMemberFeedback(error.message || '移除成员失败', true);
+            }
         }
 
         async function archiveProject() {

@@ -6,10 +6,10 @@ import time
 import logging
 from typing import List, Optional, Dict, Any, Tuple
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, update, delete, and_
+from sqlalchemy import select, update, delete, and_, or_, func
 from sqlalchemy.orm import selectinload
 
-from .models import Project, TodoBoard, TodoStage, ProjectVersion, SlideData, PPTTemplate, GlobalMasterTemplate
+from .models import Project, ProjectMember, TodoBoard, TodoStage, ProjectVersion, SlideData, PPTTemplate, GlobalMasterTemplate, User
 from ..api.models import PPTProject, TodoBoard as TodoBoardModel, TodoStage as TodoStageModel
 
 logger = logging.getLogger(__name__)
@@ -20,6 +20,15 @@ class ProjectRepository:
     
     def __init__(self, session: AsyncSession):
         self.session = session
+
+    def _project_query(self):
+        return select(Project).options(
+            selectinload(Project.todo_board).selectinload(TodoBoard.stages),
+            selectinload(Project.versions),
+            selectinload(Project.slides),
+            selectinload(Project.owner),
+            selectinload(Project.members).selectinload(ProjectMember.user),
+        )
     
     async def create(self, project_data: Dict[str, Any]) -> Project:
         """Create a new project"""
@@ -31,21 +40,41 @@ class ProjectRepository:
     
     async def get_by_id(self, project_id: str) -> Optional[Project]:
         """Get project by ID with all relationships"""
-        stmt = select(Project).where(Project.project_id == project_id).options(
-            selectinload(Project.todo_board).selectinload(TodoBoard.stages),
-            selectinload(Project.versions),
-            selectinload(Project.slides)
-        )
+        stmt = self._project_query().where(Project.project_id == project_id)
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
+
+    async def project_exists(self, project_id: str) -> bool:
+        stmt = select(Project.id).where(Project.project_id == project_id)
+        result = await self.session.execute(stmt)
+        return result.scalar_one_or_none() is not None
+
+    async def get_project_role(self, project_id: str, actor) -> Optional[str]:
+        if actor is None:
+            return None
+        if getattr(actor, "is_admin", False):
+            return "admin"
+
+        project = await self.get_by_id(project_id)
+        if not project:
+            return None
+        if project.owner_user_id == actor.id:
+            return "owner"
+        for member in project.members:
+            if member.user_id == actor.id:
+                return member.role
+        return None
+
+    async def get_accessible_project(self, project_id: str, actor) -> Optional[Project]:
+        project = await self.get_by_id(project_id)
+        if not project:
+            return None
+        role = await self.get_project_role(project_id, actor)
+        return project if role else None
     
     async def list_projects(self, page: int = 1, page_size: int = 10, status: Optional[str] = None) -> List[Project]:
         """List projects with pagination"""
-        stmt = select(Project).options(
-            selectinload(Project.todo_board).selectinload(TodoBoard.stages),
-            selectinload(Project.versions),
-            selectinload(Project.slides)
-        )
+        stmt = self._project_query()
         
         if status:
             stmt = stmt.where(Project.status == status)
@@ -55,15 +84,59 @@ class ProjectRepository:
         
         result = await self.session.execute(stmt)
         return result.scalars().all()
+
+    async def list_projects_for_user(self, actor, page: int = 1, page_size: int = 10, status: Optional[str] = None) -> List[Project]:
+        if actor is None or getattr(actor, "is_admin", False):
+            return await self.list_projects(page=page, page_size=page_size, status=status)
+
+        stmt = self._project_query().outerjoin(
+            ProjectMember,
+            and_(
+                Project.project_id == ProjectMember.project_id,
+                ProjectMember.user_id == actor.id,
+            ),
+        ).where(
+            or_(
+                Project.owner_user_id == actor.id,
+                ProjectMember.user_id == actor.id,
+            )
+        )
+
+        if status:
+            stmt = stmt.where(Project.status == status)
+
+        stmt = stmt.order_by(Project.updated_at.desc()).distinct()
+        stmt = stmt.offset((page - 1) * page_size).limit(page_size)
+        result = await self.session.execute(stmt)
+        return result.scalars().all()
     
     async def count_projects(self, status: Optional[str] = None) -> int:
         """Count total projects"""
-        from sqlalchemy import func
-
         stmt = select(func.count(Project.id))
         if status:
             stmt = stmt.where(Project.status == status)
 
+        result = await self.session.execute(stmt)
+        return result.scalar() or 0
+
+    async def count_projects_for_user(self, actor, status: Optional[str] = None) -> int:
+        if actor is None or getattr(actor, "is_admin", False):
+            return await self.count_projects(status=status)
+
+        stmt = select(func.count(func.distinct(Project.id))).outerjoin(
+            ProjectMember,
+            and_(
+                Project.project_id == ProjectMember.project_id,
+                ProjectMember.user_id == actor.id,
+            ),
+        ).where(
+            or_(
+                Project.owner_user_id == actor.id,
+                ProjectMember.user_id == actor.id,
+            )
+        )
+        if status:
+            stmt = stmt.where(Project.status == status)
         result = await self.session.execute(stmt)
         return result.scalar() or 0
     
@@ -95,6 +168,62 @@ class ProjectRepository:
             logger.error(f"Error updating project {project_id}: {e}")
             await self.session.rollback()
             raise
+
+    async def list_members(self, project_id: str) -> List[ProjectMember]:
+        stmt = (
+            select(ProjectMember)
+            .where(ProjectMember.project_id == project_id)
+            .options(selectinload(ProjectMember.user))
+            .order_by(ProjectMember.created_at.asc())
+        )
+        result = await self.session.execute(stmt)
+        return result.scalars().all()
+
+    async def get_member(self, project_id: str, user_id: int) -> Optional[ProjectMember]:
+        stmt = (
+            select(ProjectMember)
+            .where(
+                ProjectMember.project_id == project_id,
+                ProjectMember.user_id == user_id,
+            )
+            .options(selectinload(ProjectMember.user))
+        )
+        result = await self.session.execute(stmt)
+        return result.scalar_one_or_none()
+
+    async def upsert_member(self, project_id: str, user_id: int, role: str) -> ProjectMember:
+        member = await self.get_member(project_id, user_id)
+        if member:
+            member.role = role
+            member.updated_at = time.time()
+        else:
+            member = ProjectMember(
+                project_id=project_id,
+                user_id=user_id,
+                role=role,
+            )
+            self.session.add(member)
+
+        await self.session.commit()
+        refreshed_member = await self.get_member(project_id, user_id)
+        return refreshed_member
+
+    async def remove_member(self, project_id: str, user_id: int) -> bool:
+        stmt = delete(ProjectMember).where(
+            ProjectMember.project_id == project_id,
+            ProjectMember.user_id == user_id,
+        )
+        result = await self.session.execute(stmt)
+        await self.session.commit()
+        return result.rowcount > 0
+
+    async def get_active_user_by_email(self, email: str) -> Optional[User]:
+        stmt = select(User).where(
+            User.email == email,
+            User.is_active == True,
+        )
+        result = await self.session.execute(stmt)
+        return result.scalar_one_or_none()
     
     async def delete(self, project_id: str) -> bool:
         """Delete project"""

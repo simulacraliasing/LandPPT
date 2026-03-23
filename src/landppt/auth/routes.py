@@ -7,8 +7,10 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session
 import logging
+from pydantic import BaseModel
 
 from .auth_service import get_auth_service, AuthService
+from .registration_service import get_registration_service, RegistrationService
 from .middleware import get_current_user_optional, get_current_user_required, get_current_user
 from ..database.database import get_db
 from ..database.models import User
@@ -17,6 +19,10 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 templates = Jinja2Templates(directory="src/landppt/web/templates")
+
+
+class RegisterSendCodeRequest(BaseModel):
+    email: str
 
 
 @router.get("/auth/login", response_class=HTMLResponse)
@@ -37,6 +43,28 @@ async def login_page(
         "error": error,
         "success": success,
         "username": username
+    })
+
+
+@router.get("/auth/register", response_class=HTMLResponse)
+async def register_page(
+    request: Request,
+    error: str = None,
+    success: str = None,
+    username: str = None,
+    email: str = None
+):
+    """Registration page"""
+    user = get_current_user(request)
+    if user:
+        return RedirectResponse(url="/dashboard", status_code=302)
+
+    return templates.TemplateResponse("register.html", {
+        "request": request,
+        "error": error,
+        "success": success,
+        "username": username,
+        "email": email,
     })
 
 
@@ -90,6 +118,61 @@ async def login(
             "error": "登录过程中发生错误，请重试",
             "username": username
         })
+
+
+@router.post("/auth/register")
+async def register(
+    request: Request,
+    username: str = Form(...),
+    email: str = Form(...),
+    password: str = Form(...),
+    confirm_password: str = Form(...),
+    verification_code: str = Form(...),
+    db: Session = Depends(get_db),
+    auth_service: AuthService = Depends(get_auth_service),
+    registration_service: RegistrationService = Depends(get_registration_service)
+):
+    """Handle registration form submission"""
+    try:
+        if password != confirm_password:
+            raise ValueError("两次输入的密码不一致")
+
+        user = registration_service.register_user(
+            db=db,
+            username=username,
+            email=email,
+            password=password,
+            verification_code=verification_code,
+        )
+
+        session_id = auth_service.create_session(db, user)
+        response = RedirectResponse(url="/dashboard", status_code=302)
+        current_expire_minutes = auth_service._get_current_expire_minutes()
+        cookie_max_age = None if current_expire_minutes == 0 else current_expire_minutes * 60
+        response.set_cookie(
+            key="session_id",
+            value=session_id,
+            max_age=cookie_max_age,
+            httponly=True,
+            secure=False,
+            samesite="lax"
+        )
+        return response
+    except ValueError as exc:
+        return templates.TemplateResponse("register.html", {
+            "request": request,
+            "error": str(exc),
+            "username": username,
+            "email": email,
+        }, status_code=400)
+    except Exception as exc:
+        logger.error(f"Register error: {exc}")
+        return templates.TemplateResponse("register.html", {
+            "request": request,
+            "error": "注册过程中发生错误，请稍后重试",
+            "username": username,
+            "email": email,
+        }, status_code=500)
 
 
 @router.get("/auth/logout")
@@ -241,3 +324,17 @@ async def api_check_auth(
         "authenticated": user is not None,
         "user": user.to_dict() if user else None
     }
+
+
+@router.post("/api/auth/register/send-code")
+async def api_send_register_code(
+    payload: RegisterSendCodeRequest,
+    db: Session = Depends(get_db),
+    registration_service: RegistrationService = Depends(get_registration_service)
+):
+    """Send registration verification code"""
+    try:
+        registration_service.send_registration_code(db, payload.email)
+        return {"success": True, "message": "验证码已发送"}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

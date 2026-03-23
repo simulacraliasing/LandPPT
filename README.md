@@ -139,6 +139,9 @@ LandPPT 是一个基于大语言模型（LLM）的智能演示文稿生成平台
 ###  完整的项目管理
 - **四阶段工作流**：需求确认  大纲生成  TODO 进度追踪  PPT生成
 - **TODO 任务看板**：集成式任务管理，实时显示生成状态、日志与动画
+- **多用户项目隔离**：项目按 owner/member 进行访问控制，不再全局共享
+- **项目成员管理**：owner 可按邮箱邀请成员，支持 `viewer` / `editor` 角色
+- **受限自助注册**：支持企业邮箱验证码注册，可限制到指定域名
 - **可视化编辑**：直观的大纲编辑器和实时预览
 - **批量操作**：支持批量生成和处理多个项目
 
@@ -246,13 +249,23 @@ docker logs -f landppt
 
 (初始账号`admin`密码`admin123`)
 
+如果开启了注册功能，团队成员也可以通过 `/auth/register` 使用企业邮箱验证码自助注册。
+
 ### 2. 配置AI提供商
-在设置页面配置你的AI API密钥：
+每个已登录用户都需要在 `/ai-config` 配置自己的 AI / 研究 / 图片凭据：
 - OpenAI API Key(支持openai 兼容model api，例如deepseek、moonshot、qwen等等)
 - Anthropic API Key
 - Google API Key
 - 302.AI API Key
 - 或配置本地Ollama服务
+- 研究能力所需的 Tavily / SearXNG 配置
+- 图片能力所需的 Unsplash / Pixabay / Gemini Image / OpenAI Image / SiliconFlow / Pollinations 等配置
+
+> 当前版本的 `/ai-config` 是**个人配置页**：
+> - 配置仅对当前账号生效
+> - 同一项目内不同成员会使用各自的 AI Provider / API Key
+> - 文本生成、研究、图片能力都**不会**回退到实例级共享 Key
+> - 未配置时会直接阻断并提示先前往 `/ai-config`
 
 ### 3. 创建PPT项目
 1. **需求确认**：输入主题、选择受众、设置页数范围、选择场景模板
@@ -274,6 +287,9 @@ docker logs -f landppt
 ### 环境变量配置
 
 主要配置项（详见 `.env.example`）：
+
+> 环境变量主要用于**实例级默认值、服务启动参数、注册/SMTP、管理员引导**等。
+> 对于登录用户的文本生成、研究、图片生成/搜索，请在 `/ai-config` 中配置个人凭据；运行时**不会**再把 `.env` 当作用户的共享 fallback。
 
 ```bash
 # AI提供商配置
@@ -320,6 +336,19 @@ HOST=0.0.0.0
 PORT=8000
 SECRET_KEY=your-secure-secret-key
 
+# 注册与邮件配置
+ALLOWED_REGISTRATION_DOMAIN=shanshui.org
+REGISTRATION_CODE_EXPIRE_SECONDS=600
+REGISTRATION_SEND_COOLDOWN_SECONDS=60
+REGISTRATION_HOURLY_LIMIT=5
+SMTP_HOST=smtp.example.com
+SMTP_PORT=587
+SMTP_USERNAME=your_smtp_user
+SMTP_PASSWORD=your_smtp_password
+SMTP_USE_TLS=true
+SMTP_FROM_EMAIL=no-reply@example.com
+SMTP_FROM_NAME=LandPPT
+
 # 研究功能配置
 TAVILY_API_KEY=your_tavily_api_key_here        # Tavily 搜索引擎
 SEARXNG_HOST=http://localhost:8888             # SearXNG 实例地址
@@ -343,6 +372,12 @@ TEMPERATURE=0.7
 ```
 
 说明：OpenAI 提供商可通过 `OPENAI_USE_RESPONSES_API=true` 切换到官方 `/v1/responses` 接口，并在启用 `OPENAI_ENABLE_REASONING=true` 后使用 `OPENAI_REASONING_EFFORT=low|medium|high` 配置推理程度。
+
+多用户相关说明：
+- 注册邮箱域名由 `ALLOWED_REGISTRATION_DOMAIN` 控制
+- 邮箱验证码发送依赖 SMTP 配置
+- 项目权限模型为：`owner`、`editor`、`viewer`
+- 当前 AI 配置仍为**实例级共享**，不是按用户保存
 
 ##  API文档
 
@@ -427,10 +462,19 @@ A:  通过Web界面配置
 5. 点击"保存应用配置"
 
 ### Q: 研究功能如何使用？
-A: 配置 `TAVILY_API_KEY` 或部署 SearXNG 实例，然后在创建PPT时启用研究功能即可自动获取相关信息。
+A: 登录后先进入 `/ai-config`，为当前账号配置 Tavily API Key 或 SearXNG Host；保存后再创建/编辑项目并启用研究流程即可。
 
 ### Q: 支持本地部署吗？
 A: 完全支持本地部署，可以使用 Docker 或直接安装。支持 Ollama 本地模型，无需依赖外部API。
+
+### Q: 现在支持真正的多用户隔离吗？
+A: 支持。现在既有**项目访问隔离**，也有**运行时 AI 凭据隔离**：`owner`/`editor`/`viewer` 的项目权限独立，且每个账号会使用自己在 `/ai-config` 保存的 provider、model、API Key、研究配置和图片配置。
+
+### Q: 团队成员可以自己注册吗？
+A: 可以。当前支持受限邮箱注册 + 邮箱验证码校验，可通过 `ALLOWED_REGISTRATION_DOMAIN` 限制为例如 `@shanshui.org` 的企业邮箱。
+
+### Q: 每个租户/每个用户都能设置自己的 AI Provider 和 API Key 吗？
+A: 支持。`/ai-config` 现在是**个人配置页**，每个账号都可以分别设置自己的默认 provider、角色模型、API Key、研究 provider、图片 provider。项目协作时不会共享或继承其他成员的密钥。
 
 ### Q: 如何导出PPTX格式？
 A: 需要配置 `APRYSE_LICENSE_KEY`，然后在导出选项中选择PPTX格式。

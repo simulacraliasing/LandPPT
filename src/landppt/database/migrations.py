@@ -77,6 +77,22 @@ class DatabaseMigration:
             "up": self._migration_006_up,
             "down": self._migration_006_down
         })
+
+        self.migrations.append({
+            "version": "007",
+            "name": "add_multi_user_access_schema",
+            "description": "Add project owner/member ACL tables and email verification codes",
+            "up": self._migration_007_up,
+            "down": self._migration_007_down
+        })
+
+        self.migrations.append({
+            "version": "008",
+            "name": "add_user_settings",
+            "description": "Add user-owned settings table for AI/image/research config",
+            "up": self._migration_008_up,
+            "down": self._migration_008_down,
+        })
     
     async def _migration_001_up(self, session: AsyncSession):
         """Create initial schema"""
@@ -506,6 +522,192 @@ class DatabaseMigration:
         except Exception as e:
             await session.rollback()
             logger.error(f"Migration 006 rollback failed: {e}")
+            raise
+
+    async def _migration_007_up(self, session: AsyncSession):
+        """Migration 007: add multi-user registration and project ACL tables"""
+        try:
+            result = await session.execute(text("PRAGMA table_info(projects)"))
+            columns = result.fetchall()
+            column_names = [col[1] for col in columns]
+
+            if 'owner_user_id' not in column_names:
+                await session.execute(text("""
+                    ALTER TABLE projects
+                    ADD COLUMN owner_user_id INTEGER REFERENCES users(id)
+                """))
+
+            await session.execute(text("""
+                CREATE INDEX IF NOT EXISTS idx_projects_owner_user_id
+                ON projects(owner_user_id)
+            """))
+
+            await session.execute(text("""
+                CREATE TABLE IF NOT EXISTS project_members (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    project_id VARCHAR(36) NOT NULL,
+                    user_id INTEGER NOT NULL,
+                    role VARCHAR(20) NOT NULL DEFAULT 'viewer',
+                    created_at FLOAT NOT NULL,
+                    updated_at FLOAT NOT NULL,
+                    FOREIGN KEY (project_id) REFERENCES projects(project_id),
+                    FOREIGN KEY (user_id) REFERENCES users(id)
+                )
+            """))
+            await session.execute(text("""
+                CREATE UNIQUE INDEX IF NOT EXISTS uq_project_members_project_user
+                ON project_members(project_id, user_id)
+            """))
+            await session.execute(text("""
+                CREATE INDEX IF NOT EXISTS idx_project_members_user_id
+                ON project_members(user_id)
+            """))
+
+            await session.execute(text("""
+                CREATE TABLE IF NOT EXISTS email_verification_codes (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    email VARCHAR(100) NOT NULL,
+                    purpose VARCHAR(30) NOT NULL DEFAULT 'register',
+                    code VARCHAR(16) NOT NULL,
+                    expires_at FLOAT NOT NULL,
+                    used BOOLEAN NOT NULL DEFAULT 0,
+                    created_at FLOAT NOT NULL
+                )
+            """))
+            await session.execute(text("""
+                CREATE INDEX IF NOT EXISTS idx_email_verification_codes_email
+                ON email_verification_codes(email)
+            """))
+            await session.execute(text("""
+                CREATE INDEX IF NOT EXISTS idx_email_verification_codes_purpose
+                ON email_verification_codes(purpose)
+            """))
+
+            await session.execute(text("""
+                UPDATE projects
+                SET owner_user_id = (
+                    SELECT id FROM users
+                    WHERE is_admin = 1
+                    ORDER BY id
+                    LIMIT 1
+                )
+                WHERE owner_user_id IS NULL
+            """))
+
+            await session.commit()
+            logger.info("Migration 007 completed successfully")
+        except Exception as e:
+            await session.rollback()
+            logger.error(f"Migration 007 failed: {e}")
+            raise
+
+    async def _migration_007_down(self, session: AsyncSession):
+        """Rollback migration 007"""
+        try:
+            await session.execute(text("DROP INDEX IF EXISTS idx_projects_owner_user_id"))
+            await session.execute(text("DROP INDEX IF EXISTS uq_project_members_project_user"))
+            await session.execute(text("DROP INDEX IF EXISTS idx_project_members_user_id"))
+            await session.execute(text("DROP INDEX IF EXISTS idx_email_verification_codes_email"))
+            await session.execute(text("DROP INDEX IF EXISTS idx_email_verification_codes_purpose"))
+            await session.execute(text("DROP TABLE IF EXISTS project_members"))
+            await session.execute(text("DROP TABLE IF EXISTS email_verification_codes"))
+
+            await session.execute(text("""
+                CREATE TABLE projects_backup AS
+                SELECT id, project_id, title, scenario, topic, requirements, status,
+                       outline, slides_html, slides_data, confirmed_requirements,
+                       project_metadata, version, share_token, share_enabled,
+                       created_at, updated_at
+                FROM projects
+            """))
+
+            await session.execute(text("DROP TABLE projects"))
+
+            await session.execute(text("""
+                CREATE TABLE projects (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    project_id VARCHAR(36) UNIQUE NOT NULL,
+                    title VARCHAR(255) NOT NULL,
+                    scenario VARCHAR(100) NOT NULL,
+                    topic VARCHAR(255) NOT NULL,
+                    requirements TEXT,
+                    status VARCHAR(50) DEFAULT 'draft',
+                    outline JSON,
+                    slides_html TEXT,
+                    slides_data JSON,
+                    confirmed_requirements JSON,
+                    project_metadata JSON,
+                    version INTEGER DEFAULT 1,
+                    share_token VARCHAR(64) UNIQUE,
+                    share_enabled BOOLEAN DEFAULT 0,
+                    created_at FLOAT NOT NULL,
+                    updated_at FLOAT NOT NULL
+                )
+            """))
+
+            await session.execute(text("""
+                INSERT INTO projects
+                SELECT * FROM projects_backup
+            """))
+
+            await session.execute(text("""
+                CREATE INDEX IF NOT EXISTS idx_projects_status
+                ON projects(status)
+            """))
+            await session.execute(text("""
+                CREATE INDEX IF NOT EXISTS idx_projects_scenario
+                ON projects(scenario)
+            """))
+            await session.execute(text("""
+                CREATE INDEX IF NOT EXISTS idx_projects_created_at
+                ON projects(created_at)
+            """))
+
+            await session.execute(text("DROP TABLE projects_backup"))
+            await session.commit()
+            logger.info("Migration 007 rollback completed")
+        except Exception as e:
+            await session.rollback()
+            logger.error(f"Migration 007 rollback failed: {e}")
+            raise
+
+    async def _migration_008_up(self, session: AsyncSession):
+        """Migration 008: add user_settings table"""
+        try:
+            await session.execute(text("""
+                CREATE TABLE IF NOT EXISTS user_settings (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL,
+                    ai_provider_config JSON,
+                    image_provider_config JSON,
+                    research_config JSON,
+                    feature_flags JSON,
+                    created_at FLOAT NOT NULL,
+                    updated_at FLOAT NOT NULL,
+                    FOREIGN KEY (user_id) REFERENCES users(id)
+                )
+            """))
+            await session.execute(text("""
+                CREATE UNIQUE INDEX IF NOT EXISTS uq_user_settings_user_id
+                ON user_settings(user_id)
+            """))
+            await session.commit()
+            logger.info("Migration 008 completed successfully")
+        except Exception as e:
+            await session.rollback()
+            logger.error(f"Migration 008 failed: {e}")
+            raise
+
+    async def _migration_008_down(self, session: AsyncSession):
+        """Rollback migration 008"""
+        try:
+            await session.execute(text("DROP INDEX IF EXISTS uq_user_settings_user_id"))
+            await session.execute(text("DROP TABLE IF EXISTS user_settings"))
+            await session.commit()
+            logger.info("Migration 008 rollback completed")
+        except Exception as e:
+            await session.rollback()
+            logger.error(f"Migration 008 rollback failed: {e}")
             raise
 
     async def _create_migration_table(self, session: AsyncSession):

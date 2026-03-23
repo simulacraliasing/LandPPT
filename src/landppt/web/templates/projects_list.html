@@ -437,6 +437,18 @@
         </div>
     </div>
 
+    {% if not ai_generation_ready %}
+    <div class="filter-actions-container" style="margin-top: -8px; margin-bottom: 24px;">
+        <div>
+            <strong style="display: block; margin-bottom: 6px;">个人 AI 配置未完成</strong>
+            <span style="color: var(--text-secondary);">{{ ai_readiness_hint }}</span>
+        </div>
+        <div class="table-action-group">
+            <a href="/ai-config" class="action-btn action-btn--primary">去配置我的 AI</a>
+        </div>
+    </div>
+    {% endif %}
+
     <!-- Projects List -->
     {% if projects %}
     <div class="projects-table-wrapper">

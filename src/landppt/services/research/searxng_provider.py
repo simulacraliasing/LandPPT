@@ -13,6 +13,7 @@ from urllib.parse import urljoin, urlparse
 import aiohttp
 
 from ...core.config import ai_config
+from ..user_config_service import get_current_actor_all_config
 
 logger = logging.getLogger(__name__)
 
@@ -77,13 +78,41 @@ class SearXNGContentProvider:
     """SearXNG content search provider for research functionality"""
     
     def __init__(self):
-        self.host = ai_config.searxng_host
-        self.max_results = ai_config.searxng_max_results
-        self.language = ai_config.searxng_language
-        self.timeout = ai_config.searxng_timeout
         self._request_times = []
         self.rate_limit_requests = 60  # requests per minute
         self.rate_limit_window = 60  # seconds
+
+    def _get_runtime_config(self) -> Dict[str, Any]:
+        actor_config = get_current_actor_all_config()
+        if actor_config is not None:
+            return {
+                "host": actor_config.get("searxng_host", ai_config.searxng_host),
+                "max_results": actor_config.get("searxng_max_results", ai_config.searxng_max_results),
+                "language": actor_config.get("searxng_language", ai_config.searxng_language),
+                "timeout": actor_config.get("searxng_timeout", ai_config.searxng_timeout),
+            }
+        return {
+            "host": ai_config.searxng_host,
+            "max_results": ai_config.searxng_max_results,
+            "language": ai_config.searxng_language,
+            "timeout": ai_config.searxng_timeout,
+        }
+
+    @property
+    def host(self) -> str:
+        return str(self._get_runtime_config()["host"] or "")
+
+    @property
+    def max_results(self) -> int:
+        return int(self._get_runtime_config()["max_results"])
+
+    @property
+    def language(self) -> str:
+        return str(self._get_runtime_config()["language"] or "auto")
+
+    @property
+    def timeout(self) -> int:
+        return int(self._get_runtime_config()["timeout"])
         
     def is_available(self) -> bool:
         """Check if SearXNG provider is available"""

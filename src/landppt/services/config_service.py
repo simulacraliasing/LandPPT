@@ -5,7 +5,7 @@ Configuration management service for LandPPT
 import os
 import json
 import logging
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, Optional, List, Set
 from pathlib import Path
 from dotenv import load_dotenv, set_key, unset_key
 
@@ -14,6 +14,17 @@ logger = logging.getLogger(__name__)
 
 class ConfigService:
     """Configuration management service"""
+
+    USER_EDITABLE_CATEGORIES: Set[str] = {
+        "ai_providers",
+        "model_roles",
+        "generation_params",
+        "feature_flags",
+        "image_service",
+    }
+    CATEGORY_ALIASES: Dict[str, Set[str]] = {
+        "searxng_host": {"image_service"},
+    }
     
     def __init__(self, env_file: str = ".env"):
         self.env_path = Path(env_file)
@@ -218,7 +229,6 @@ class ConfigService:
             # Image Search Providers
             "unsplash_access_key": {"type": "password", "category": "image_service"},
             "pixabay_api_key": {"type": "password", "category": "image_service"},
-            "searxng_host": {"type": "url", "category": "image_service"},
             "dalle_image_size": {"type": "select", "category": "image_service", "default": "1792x1024"},
             "dalle_image_quality": {"type": "select", "category": "image_service", "default": "standard"},
             "dalle_image_style": {"type": "select", "category": "image_service", "default": "natural"},
@@ -242,6 +252,23 @@ class ConfigService:
             "openai_reasoning_effort",
             {"type": "select", "category": "ai_providers", "default": "medium"},
         )
+
+    def get_categories_for_key(self, key: str) -> Set[str]:
+        """Return all supported categories for a configuration key."""
+        schema = self.config_schema.get(key)
+        if not schema:
+            return set()
+
+        categories: Set[str] = set()
+        primary = schema.get("category")
+        if primary:
+            categories.add(primary)
+        categories.update(self.CATEGORY_ALIASES.get(key, set()))
+        return categories
+
+    def key_belongs_to_category(self, key: str, category: str) -> bool:
+        """Whether a key can be addressed through a given category."""
+        return category in self.get_categories_for_key(key)
         
 
     def _migrate_legacy_ai_defaults(self) -> None:
@@ -315,7 +342,7 @@ class ConfigService:
         config = {}
         
         for key, schema in self.config_schema.items():
-            if schema["category"] == category:
+            if self.key_belongs_to_category(key, category):
                 env_key = key.upper()
                 value = os.getenv(env_key)
                 
@@ -516,7 +543,7 @@ class ConfigService:
         filtered_config = {}
         
         for key, value in config.items():
-            if key in self.config_schema and self.config_schema[key]["category"] == category:
+            if key in self.config_schema and self.key_belongs_to_category(key, category):
                 filtered_config[key] = value
         
         return self.update_config(filtered_config)
@@ -525,6 +552,31 @@ class ConfigService:
         """Get configuration schema"""
         self._ensure_runtime_schema_extensions()
         return self.config_schema
+
+    def get_default_config(self, category: Optional[str] = None) -> Dict[str, Any]:
+        """Get config defaults from schema without reading environment values."""
+        self._ensure_runtime_schema_extensions()
+        defaults: Dict[str, Any] = {}
+
+        for key, schema in self.config_schema.items():
+            if category is not None and not self.key_belongs_to_category(key, category):
+                continue
+
+            value = schema.get("default", "")
+            if schema["type"] == "boolean" and isinstance(value, str):
+                value = value.lower() in ("true", "1", "yes", "on")
+            defaults[key] = value
+
+        return defaults
+
+    def get_user_editable_keys(self) -> Set[str]:
+        """Return keys that are user-editable and should move off shared env config."""
+        self._ensure_runtime_schema_extensions()
+        return {
+            key
+            for key, schema in self.config_schema.items()
+            if schema["category"] in self.USER_EDITABLE_CATEGORIES
+        }
     
     def validate_config(self, config: Dict[str, Any]) -> Dict[str, List[str]]:
         """Validate configuration values"""
@@ -571,7 +623,7 @@ class ConfigService:
             config_to_reset = {}
             
             for key, schema in self.config_schema.items():
-                if category is None or schema["category"] == category:
+                if category is None or self.key_belongs_to_category(key, category):
                     default_value = schema.get("default", "")
                     config_to_reset[key] = default_value
             

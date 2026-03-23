@@ -5,7 +5,7 @@ SQLAlchemy database models for LandPPT
 import time
 import hashlib
 from typing import Dict, Any, List, Optional
-from sqlalchemy import Column, Integer, String, Text, Float, Boolean, ForeignKey, JSON, DateTime
+from sqlalchemy import Column, Integer, String, Text, Float, Boolean, ForeignKey, JSON, DateTime, UniqueConstraint
 from sqlalchemy.orm import relationship, Mapped, mapped_column
 from sqlalchemy.ext.declarative import declarative_base
 from datetime import datetime
@@ -25,6 +25,20 @@ class User(Base):
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[float] = mapped_column(Float, default=time.time)
     last_login: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    owned_projects: Mapped[List["Project"]] = relationship(
+        "Project",
+        back_populates="owner",
+        foreign_keys="Project.owner_user_id",
+    )
+    project_memberships: Mapped[List["ProjectMember"]] = relationship(
+        "ProjectMember",
+        back_populates="user",
+    )
+    settings: Mapped[Optional["UserSettings"]] = relationship(
+        "UserSettings",
+        back_populates="user",
+        uselist=False,
+    )
 
     def set_password(self, password: str):
         """Set password hash"""
@@ -70,6 +84,25 @@ class UserSession(Base):
         return time.time() > self.expires_at
 
 
+class UserSettings(Base):
+    """User-scoped runtime configuration"""
+    __tablename__ = "user_settings"
+    __table_args__ = (
+        UniqueConstraint("user_id", name="uq_user_settings_user_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    ai_provider_config: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    image_provider_config: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    research_config: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    feature_flags: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[float] = mapped_column(Float, default=time.time, nullable=False)
+    updated_at: Mapped[float] = mapped_column(Float, default=time.time, onupdate=time.time, nullable=False)
+
+    user: Mapped["User"] = relationship("User", back_populates="settings")
+
+
 class Project(Base):
     """Project model for storing PPT projects"""
     __tablename__ = "projects"
@@ -87,6 +120,7 @@ class Project(Base):
     confirmed_requirements: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON, nullable=True)
     project_metadata: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON, nullable=True)  # 项目元数据，包括选择的模板ID等
     version: Mapped[int] = mapped_column(Integer, default=1)
+    owner_user_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("users.id"), nullable=True, index=True)
     share_token: Mapped[Optional[str]] = mapped_column(String(64), unique=True, index=True, nullable=True)  # 分享token，用于公开访问
     share_enabled: Mapped[bool] = mapped_column(Boolean, default=False)  # 是否启用分享
     created_at: Mapped[float] = mapped_column(Float, default=time.time)
@@ -97,6 +131,39 @@ class Project(Base):
     versions: Mapped[List["ProjectVersion"]] = relationship("ProjectVersion", back_populates="project")
     slides: Mapped[List["SlideData"]] = relationship("SlideData", back_populates="project")
     speech_scripts: Mapped[List["SpeechScript"]] = relationship("SpeechScript", back_populates="project")
+    owner: Mapped[Optional["User"]] = relationship("User", back_populates="owned_projects", foreign_keys=[owner_user_id])
+    members: Mapped[List["ProjectMember"]] = relationship("ProjectMember", back_populates="project")
+
+
+class ProjectMember(Base):
+    """Project membership and role mapping"""
+    __tablename__ = "project_members"
+    __table_args__ = (
+        UniqueConstraint("project_id", "user_id", name="uq_project_members_project_user"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    project_id: Mapped[str] = mapped_column(String(36), ForeignKey("projects.project_id"), nullable=False, index=True)
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    role: Mapped[str] = mapped_column(String(20), nullable=False, default="viewer")
+    created_at: Mapped[float] = mapped_column(Float, default=time.time)
+    updated_at: Mapped[float] = mapped_column(Float, default=time.time, onupdate=time.time)
+
+    project: Mapped["Project"] = relationship("Project", back_populates="members")
+    user: Mapped["User"] = relationship("User", back_populates="project_memberships")
+
+
+class EmailVerificationCode(Base):
+    """Email verification code for restricted self-registration"""
+    __tablename__ = "email_verification_codes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    email: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    purpose: Mapped[str] = mapped_column(String(30), nullable=False, default="register", index=True)
+    code: Mapped[str] = mapped_column(String(16), nullable=False)
+    expires_at: Mapped[float] = mapped_column(Float, nullable=False)
+    used: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[float] = mapped_column(Float, default=time.time)
 
 
 class TodoBoard(Base):

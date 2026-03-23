@@ -25,16 +25,14 @@ def _is_image_service_enabled() -> bool:
             return False
 
         # 检查是否有可用的提供者
-        from ..image.providers.base import provider_registry
-
         # 检查是否有AI生成提供者
-        generation_providers = provider_registry.get_generation_providers(enabled_only=True)
+        generation_providers = ppt_service.image_service.provider_registry.get_generation_providers(enabled_only=True)
 
         # 检查是否有网络搜索提供者
-        search_providers = provider_registry.get_search_providers(enabled_only=True)
+        search_providers = ppt_service.image_service.provider_registry.get_search_providers(enabled_only=True)
 
         # 检查是否有本地存储提供者（总是可用）
-        storage_providers = provider_registry.get_storage_providers(enabled_only=True)
+        storage_providers = ppt_service.image_service.provider_registry.get_storage_providers(enabled_only=True)
 
         # 如果有任何可用的提供者（AI生成、网络搜索或本地存储），则认为服务可用
         has_providers = len(generation_providers) > 0 or len(search_providers) > 0 or len(storage_providers) > 0

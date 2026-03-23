@@ -8,6 +8,8 @@ import logging
 import re
 from typing import List, Dict, Any, Optional, AsyncGenerator, Union, Tuple
 
+from ..auth.project_access import get_current_actor
+from ..database.database import SessionLocal
 from .base import AIProvider, AIMessage, AIResponse, MessageRole, TextContent, ImageContent, MessageContentType
 from ..core.config import ai_config
 
@@ -1304,13 +1306,51 @@ class AIProviderManager:
 # Global provider manager
 _provider_manager = AIProviderManager()
 
+
+def _get_current_user_provider_config(provider_name: Optional[str] = None) -> Optional[Tuple[str, Dict[str, Any]]]:
+    actor = get_current_actor()
+    if actor is None or not getattr(actor, "id", None):
+        return None
+
+    from ..services.user_config_service import UserConfigService
+
+    db = SessionLocal()
+    try:
+        service = UserConfigService(db)
+        effective_provider = provider_name or service.get_all_config(actor).get("default_ai_provider") or "openai"
+        service.ensure_generation_ready(actor, effective_provider)
+        return effective_provider, service.get_provider_config(actor, effective_provider)
+    finally:
+        db.close()
+
 def get_ai_provider(provider_name: Optional[str] = None) -> AIProvider:
     """Get AI provider instance"""
+    current_user_provider = _get_current_user_provider_config(provider_name)
+    if current_user_provider is not None:
+        effective_provider, config = current_user_provider
+        return AIProviderFactory.create_provider(effective_provider, config)
     return _provider_manager.get_provider(provider_name)
 
 
 def get_role_provider(role: str, provider_override: Optional[str] = None) -> Tuple[AIProvider, Dict[str, Optional[str]]]:
     """Get provider and settings for a specific task role"""
+    actor = get_current_actor()
+    if actor is not None and getattr(actor, "id", None):
+        from ..services.user_config_service import UserConfigService
+
+        db = SessionLocal()
+        try:
+            service = UserConfigService(db)
+            settings = service.get_model_config_for_role(actor, role, provider_override=provider_override)
+            service.ensure_generation_ready(actor, settings["provider"])
+            provider = AIProviderFactory.create_provider(
+                settings["provider"],
+                service.get_provider_config(actor, settings["provider"]),
+            )
+            return provider, settings
+        finally:
+            db.close()
+
     settings = ai_config.get_model_config_for_role(role, provider_override=provider_override)
     provider = get_ai_provider(settings["provider"])
     return provider, settings

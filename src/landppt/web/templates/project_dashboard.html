@@ -423,6 +423,16 @@
     <p>管理您的 PPT 项目，跟踪进度，查看 TODO 看板</p>
 </div>
 
+{% if not ai_generation_ready %}
+<div class="recent-projects" style="margin-top: 24px;">
+    <div class="recent-projects-list" style="padding: 24px;">
+        <h3 class="recent-projects-header" style="margin-bottom: 12px; text-align: left;">个人 AI 配置未完成</h3>
+        <p style="margin: 0 0 16px; color: var(--text-secondary);">{{ ai_readiness_hint }}</p>
+        <a href="/ai-config" class="action-button primary" style="display: inline-flex;">去配置我的 AI</a>
+    </div>
+</div>
+{% endif %}
+
 <div class="stats-grid">
     <div class="stat-card">
         <div class="stat-icon"><i class="fas fa-layer-group"></i></div>

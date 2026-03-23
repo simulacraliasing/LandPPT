@@ -107,7 +107,7 @@ class DatabaseService:
             updated_at=db_project.updated_at
         )
     
-    async def create_project(self, request: PPTGenerationRequest) -> PPTProject:
+    async def create_project(self, request: PPTGenerationRequest, actor=None) -> PPTProject:
         """Create a new project with todo board"""
         project_id = str(uuid.uuid4())
         
@@ -119,6 +119,7 @@ class DatabaseService:
             "topic": request.topic,
             "requirements": request.requirements,
             "status": "draft",
+            "owner_user_id": getattr(actor, "id", None),
             "project_metadata": {
                 "network_mode": request.network_mode,
                 "language": request.language,
@@ -174,18 +175,32 @@ class DatabaseService:
         complete_project = await self.project_repo.get_by_id(project_id)
         return self._convert_db_project_to_api(complete_project)
     
-    async def get_project(self, project_id: str) -> Optional[PPTProject]:
+    async def get_project(self, project_id: str, actor=None) -> Optional[PPTProject]:
         """Get project by ID"""
-        db_project = await self.project_repo.get_by_id(project_id)
+        db_project = (
+            await self.project_repo.get_accessible_project(project_id, actor)
+            if actor is not None else
+            await self.project_repo.get_by_id(project_id)
+        )
         if not db_project:
             return None
         return self._convert_db_project_to_api(db_project)
+
+    async def project_exists(self, project_id: str) -> bool:
+        return await self.project_repo.project_exists(project_id)
+
+    async def get_project_role(self, project_id: str, actor) -> Optional[str]:
+        return await self.project_repo.get_project_role(project_id, actor)
     
     async def list_projects(self, page: int = 1, page_size: int = 10, 
-                          status: Optional[str] = None) -> ProjectListResponse:
+                          status: Optional[str] = None, actor=None) -> ProjectListResponse:
         """List projects with pagination"""
-        db_projects = await self.project_repo.list_projects(page, page_size, status)
-        total = await self.project_repo.count_projects(status)
+        if actor is not None:
+            db_projects = await self.project_repo.list_projects_for_user(actor, page, page_size, status)
+            total = await self.project_repo.count_projects_for_user(actor, status)
+        else:
+            db_projects = await self.project_repo.list_projects(page, page_size, status)
+            total = await self.project_repo.count_projects(status)
         
         projects = [self._convert_db_project_to_api(db_project) for db_project in db_projects]
         
@@ -195,6 +210,84 @@ class DatabaseService:
             page=page,
             page_size=page_size
         )
+
+    async def list_projects_for_user(self, actor, page: int = 1, page_size: int = 10, status: Optional[str] = None) -> ProjectListResponse:
+        return await self.list_projects(page=page, page_size=page_size, status=status, actor=actor)
+
+    def _serialize_member(self, *, user, role: str, added_at: Optional[float] = None) -> Dict[str, Any]:
+        return {
+            "user_id": user.id,
+            "username": user.username,
+            "email": user.email,
+            "role": role,
+            "added_at": added_at,
+        }
+
+    async def list_project_members(self, project_id: str) -> List[Dict[str, Any]]:
+        project = await self.project_repo.get_by_id(project_id)
+        if not project:
+            return []
+
+        members: List[Dict[str, Any]] = []
+        if project.owner:
+            members.append(
+                self._serialize_member(
+                    user=project.owner,
+                    role="owner",
+                    added_at=project.created_at,
+                )
+            )
+
+        memberships = await self.project_repo.list_members(project_id)
+        for membership in memberships:
+            if membership.user is None:
+                continue
+            members.append(
+                self._serialize_member(
+                    user=membership.user,
+                    role=membership.role,
+                    added_at=membership.created_at,
+                )
+            )
+        return members
+
+    async def add_project_member(self, project_id: str, email: str, role: str) -> Dict[str, Any]:
+        normalized_email = (email or "").strip().lower()
+        normalized_role = (role or "").strip().lower()
+
+        if not normalized_email:
+            raise ValueError("请输入成员邮箱")
+        if normalized_role not in {"viewer", "editor"}:
+            raise ValueError("成员角色仅支持 viewer 或 editor")
+
+        project = await self.project_repo.get_by_id(project_id)
+        if not project:
+            raise LookupError("项目未找到")
+
+        user = await self.project_repo.get_active_user_by_email(normalized_email)
+        if not user:
+            raise ValueError("该邮箱对应的用户不存在或未激活")
+        if project.owner_user_id == user.id:
+            raise ValueError("项目拥有者已默认拥有访问权限")
+
+        membership = await self.project_repo.upsert_member(project_id, user.id, normalized_role)
+        if membership.user is None:
+            raise ValueError("成员信息加载失败")
+
+        return self._serialize_member(
+            user=membership.user,
+            role=membership.role,
+            added_at=membership.created_at,
+        )
+
+    async def remove_project_member(self, project_id: str, user_id: int) -> bool:
+        project = await self.project_repo.get_by_id(project_id)
+        if not project:
+            raise LookupError("项目未找到")
+        if project.owner_user_id == user_id:
+            raise ValueError("项目拥有者不能被移除")
+
+        return await self.project_repo.remove_member(project_id, user_id)
     
     async def update_project_status(self, project_id: str, status: str) -> bool:
         """Update project status"""

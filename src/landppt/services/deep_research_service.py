@@ -14,6 +14,7 @@ from pathlib import Path
 from tavily import TavilyClient
 from ..core.config import ai_config
 from ..ai import get_ai_provider
+from .user_config_service import get_current_actor_all_config
 
 logger = logging.getLogger(__name__)
 
@@ -50,32 +51,49 @@ class DEEPResearchService:
     """
     
     def __init__(self):
-        self.tavily_client = None
-        self._initialize_tavily_client()
+        pass
 
-    def _initialize_tavily_client(self):
-        """Initialize Tavily client"""
+    def _get_runtime_config(self) -> Dict[str, Any]:
+        actor_config = get_current_actor_all_config()
+        if actor_config is not None:
+            return {
+                "default_ai_provider": actor_config.get("default_ai_provider", ai_config.default_ai_provider),
+                "max_tokens": actor_config.get("max_tokens", ai_config.max_tokens),
+                "temperature": actor_config.get("temperature", ai_config.temperature),
+                "top_p": actor_config.get("top_p", ai_config.top_p),
+                "tavily_api_key": actor_config.get("tavily_api_key", ""),
+                "tavily_max_results": actor_config.get("tavily_max_results", ai_config.tavily_max_results),
+                "tavily_search_depth": actor_config.get("tavily_search_depth", ai_config.tavily_search_depth),
+                "tavily_include_domains": getattr(ai_config, "tavily_include_domains", ""),
+                "tavily_exclude_domains": getattr(ai_config, "tavily_exclude_domains", ""),
+            }
+        return {
+            "default_ai_provider": ai_config.default_ai_provider,
+            "max_tokens": ai_config.max_tokens,
+            "temperature": ai_config.temperature,
+            "top_p": ai_config.top_p,
+            "tavily_api_key": ai_config.tavily_api_key,
+            "tavily_max_results": ai_config.tavily_max_results,
+            "tavily_search_depth": ai_config.tavily_search_depth,
+            "tavily_include_domains": getattr(ai_config, "tavily_include_domains", ""),
+            "tavily_exclude_domains": getattr(ai_config, "tavily_exclude_domains", ""),
+        }
+
+    @property
+    def tavily_client(self):
+        """Build Tavily client from the current actor's config."""
         try:
-            current_api_key = ai_config.tavily_api_key
-            logger.info(f"Initializing Tavily client with API key: {'***' + current_api_key[-4:] if current_api_key and len(current_api_key) > 4 else 'None'}")
-
-            if current_api_key:
-                self.tavily_client = TavilyClient(api_key=current_api_key)
-                logger.info("Tavily client initialized successfully")
-            else:
-                logger.warning("Tavily API key not found in configuration")
-                self.tavily_client = None
+            current_api_key = str(self._get_runtime_config().get("tavily_api_key") or "").strip()
+            if not current_api_key:
+                return None
+            return TavilyClient(api_key=current_api_key)
         except Exception as e:
             logger.error(f"Failed to initialize Tavily client: {e}")
-            self.tavily_client = None
+            return None
 
     def reload_config(self):
         """Reload configuration and reinitialize Tavily client"""
         logger.info("Reloading research service configuration...")
-        # Clear existing client first
-        self.tavily_client = None
-        # Reinitialize with new config
-        self._initialize_tavily_client()
         logger.info(f"Research service reload completed. Available: {self.is_available()}")
 
     @property
@@ -185,7 +203,7 @@ class DEEPResearchService:
         try:
             response = await self.ai_provider.text_completion(
                 prompt=prompt,
-                max_tokens=min(ai_config.max_tokens, 1500),
+                max_tokens=min(self._get_runtime_config()["max_tokens"], 1500),
                 temperature=0.3  # Lower temperature for structured planning
             )
             
@@ -267,20 +285,23 @@ class DEEPResearchService:
             raise ValueError("Tavily client not initialized")
 
         try:
+            runtime_config = self._get_runtime_config()
             # Configure search parameters
             search_params = {
                 "query": query,
-                "search_depth": ai_config.tavily_search_depth,
-                "max_results": ai_config.tavily_max_results,
+                "search_depth": runtime_config["tavily_search_depth"],
+                "max_results": runtime_config["tavily_max_results"],
                 "include_answer": True,
                 "include_raw_content": False
             }
 
             # Add domain filters if configured
-            if ai_config.tavily_include_domains:
-                search_params["include_domains"] = ai_config.tavily_include_domains.split(',')
-            if ai_config.tavily_exclude_domains:
-                search_params["exclude_domains"] = ai_config.tavily_exclude_domains.split(',')
+            include_domains = str(runtime_config.get("tavily_include_domains") or "").strip()
+            exclude_domains = str(runtime_config.get("tavily_exclude_domains") or "").strip()
+            if include_domains:
+                search_params["include_domains"] = include_domains.split(',')
+            if exclude_domains:
+                search_params["exclude_domains"] = exclude_domains.split(',')
 
             # Execute search
             response = self.tavily_client.search(**search_params)
@@ -339,7 +360,7 @@ class DEEPResearchService:
         try:
             response = await self.ai_provider.text_completion(
                 prompt=prompt,
-                max_tokens=min(ai_config.max_tokens, 1000),
+                max_tokens=min(self._get_runtime_config()["max_tokens"], 1000),
                 temperature=0.4
             )
 
@@ -423,7 +444,7 @@ class DEEPResearchService:
         try:
             response = await self.ai_provider.text_completion(
                 prompt=prompt,
-                max_tokens=min(ai_config.max_tokens, 800),
+                max_tokens=min(self._get_runtime_config()["max_tokens"], 800),
                 temperature=0.3
             )
             return response.content.strip()
@@ -461,7 +482,7 @@ class DEEPResearchService:
         try:
             response = await self.ai_provider.text_completion(
                 prompt=prompt,
-                max_tokens=min(ai_config.max_tokens, 600),
+                max_tokens=min(self._get_runtime_config()["max_tokens"], 600),
                 temperature=0.3
             )
 
@@ -513,7 +534,7 @@ class DEEPResearchService:
         try:
             response = await self.ai_provider.text_completion(
                 prompt=prompt,
-                max_tokens=min(ai_config.max_tokens, 600),
+                max_tokens=min(self._get_runtime_config()["max_tokens"], 600),
                 temperature=0.4
             )
 
@@ -540,10 +561,11 @@ class DEEPResearchService:
 
     def get_status(self) -> Dict[str, Any]:
         """Get service status information"""
+        runtime_config = self._get_runtime_config()
         return {
             "tavily_available": self.tavily_client is not None,
             "ai_provider_available": self.ai_provider is not None,
-            "ai_provider_type": ai_config.default_ai_provider,
-            "max_results": ai_config.tavily_max_results,
-            "search_depth": ai_config.tavily_search_depth
+            "ai_provider_type": runtime_config["default_ai_provider"],
+            "max_results": runtime_config["tavily_max_results"],
+            "search_depth": runtime_config["tavily_search_depth"]
         }

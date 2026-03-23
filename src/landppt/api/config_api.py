@@ -1,270 +1,237 @@
 """
-Configuration management API for LandPPT
+Configuration management API for LandPPT.
 """
 
-from typing import Dict, Any, List, Optional
-from fastapi import APIRouter, HTTPException, Depends, Request
-from pydantic import BaseModel
-import logging
-import os
-import sys
-import signal
-import asyncio
+from typing import Any, Dict
 
-from ..services.config_service import get_config_service, ConfigService
-from ..core.config import reload_ai_config
-from ..auth.middleware import get_current_admin_user
+import logging
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+from ..auth.middleware import get_current_user_required
+from ..database.database import get_db
 from ..database.models import User
+from ..services.config_service import ConfigService, get_config_service
+from ..services.user_config_service import UserConfigService
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
 
-# Pydantic models
 class ConfigUpdateRequest(BaseModel):
     config: Dict[str, Any]
-
-
-
 
 
 class DefaultProviderRequest(BaseModel):
     provider: str
 
 
+def _provider_config_for_response(config: Dict[str, Any], provider: str) -> Dict[str, Any]:
+    normalized = (provider or "").strip().lower()
+    prefix = f"{normalized}_"
+    return {
+        key: value
+        for key, value in config.items()
+        if key == "default_ai_provider" or key.startswith(prefix)
+    }
+
+
 @router.get("/api/config/all")
 async def get_all_config(
-    config_service: ConfigService = Depends(get_config_service),
-    user: User = Depends(get_current_admin_user)
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user_required),
 ):
-    """Get all configuration values"""
     try:
-        config = config_service.get_all_config()
+        user_config_service = UserConfigService(db)
         return {
             "success": True,
-            "config": config
+            "config": user_config_service.get_all_config(user),
         }
-    except Exception as e:
-        logger.error(f"Failed to get configuration: {e}")
+    except Exception as exc:
+        logger.error("Failed to get user configuration: %s", exc)
         raise HTTPException(status_code=500, detail="Failed to get configuration")
 
 
 @router.get("/api/config/{category}")
 async def get_config_by_category(
     category: str,
-    config_service: ConfigService = Depends(get_config_service),
-    user: User = Depends(get_current_admin_user)
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user_required),
 ):
-    """Get configuration values by category"""
     try:
-        config = config_service.get_config_by_category(category)
+        user_config_service = UserConfigService(db)
         return {
             "success": True,
-            "config": config,
-            "category": category
+            "config": user_config_service.get_config_by_category(user, category),
+            "category": category,
         }
-    except Exception as e:
-        logger.error(f"Failed to get configuration for category {category}: {e}")
+    except Exception as exc:
+        logger.error("Failed to get configuration for category %s: %s", category, exc)
         raise HTTPException(status_code=500, detail=f"Failed to get configuration for category {category}")
 
 
 @router.post("/api/config/all")
 async def update_all_config(
     request: ConfigUpdateRequest,
-    config_service: ConfigService = Depends(get_config_service),
-    user: User = Depends(get_current_admin_user)
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user_required),
 ):
-    """Update all configuration values"""
     try:
-        # Validate configuration
-        errors = config_service.validate_config(request.config)
+        user_config_service = UserConfigService(db)
+        errors = user_config_service.validate_config(request.config)
         if errors:
-            return {
-                "success": False,
-                "errors": errors
-            }
-        
-        # Update configuration
-        success = config_service.update_config(request.config)
-        
-        if success:
-            reload_ai_config()
-            return {
-                "success": True,
-                "message": "Configuration updated successfully"
-            }
-        else:
-            raise HTTPException(status_code=500, detail="Failed to update configuration")
-            
-    except Exception as e:
-        logger.error(f"Failed to update configuration: {e}")
+            return {"success": False, "errors": errors}
+
+        user_config_service.update_config(user, request.config)
+        return {"success": True, "message": "Configuration updated successfully"}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        logger.error("Failed to update configuration: %s", exc)
         raise HTTPException(status_code=500, detail="Failed to update configuration")
 
 
-# Specific routes first (before generic {category} route)
 @router.post("/api/config/default-provider")
 async def set_default_provider(
     request: DefaultProviderRequest,
-    config_service: ConfigService = Depends(get_config_service),
-    user: User = Depends(get_current_admin_user)
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user_required),
 ):
-    """Set default AI provider"""
     try:
-        success = config_service.update_config({
-            "default_ai_provider": request.provider
-        })
+        user_config_service = UserConfigService(db)
+        user_config_service.update_config(user, {"default_ai_provider": request.provider})
+        current_config = user_config_service.get_all_config(user)
+        current_provider = current_config.get("default_ai_provider", "openai")
 
-        if success:
-            # Verify the configuration was applied
-            from ..core.config import ai_config
-            current_provider = ai_config.default_ai_provider
-
-            return {
-                "success": True,
-                "message": f"Default provider set to {request.provider}",
-                "current_provider": current_provider,
-                "config_applied": current_provider == request.provider
-            }
-        else:
-            raise HTTPException(status_code=500, detail="Failed to set default provider")
-
-    except Exception as e:
-        logger.error(f"Failed to set default provider: {e}")
+        return {
+            "success": True,
+            "message": f"Default provider set to {request.provider}",
+            "current_provider": current_provider,
+            "config_applied": current_provider == request.provider,
+        }
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        logger.error("Failed to set default provider: %s", exc)
         raise HTTPException(status_code=500, detail="Failed to set default provider")
 
 
 @router.get("/api/config/current-provider")
-async def get_current_provider():
-    """Get current default AI provider"""
+async def get_current_provider(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user_required),
+):
     try:
-        from ..core.config import ai_config
+        user_config_service = UserConfigService(db)
+        config = user_config_service.get_all_config(user)
+        current_provider = config.get("default_ai_provider", "openai")
         return {
             "success": True,
-            "current_provider": ai_config.default_ai_provider,
-            "provider_config": ai_config.get_provider_config()
+            "current_provider": current_provider,
+            "provider_config": _provider_config_for_response(config, current_provider),
         }
-    except Exception as e:
-        logger.error(f"Failed to get current provider: {e}")
+    except Exception as exc:
+        logger.error("Failed to get current provider: %s", exc)
         raise HTTPException(status_code=500, detail="Failed to get current provider")
 
 
 @router.get("/api/config/schema")
 async def get_config_schema(
+    user: User = Depends(get_current_user_required),
     config_service: ConfigService = Depends(get_config_service),
-    user: User = Depends(get_current_admin_user)
 ):
-    """Get configuration schema"""
     try:
-        schema = config_service.get_config_schema()
         return {
             "success": True,
-            "schema": schema
+            "schema": config_service.get_config_schema(),
         }
-    except Exception as e:
-        logger.error(f"Failed to get configuration schema: {e}")
+    except Exception as exc:
+        logger.error("Failed to get configuration schema: %s", exc)
         raise HTTPException(status_code=500, detail="Failed to get configuration schema")
 
 
 @router.post("/api/config/validate")
 async def validate_config(
     request: ConfigUpdateRequest,
-    config_service: ConfigService = Depends(get_config_service),
-    user: User = Depends(get_current_admin_user)
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user_required),
 ):
-    """Validate configuration values"""
     try:
-        errors = config_service.validate_config(request.config)
+        user_config_service = UserConfigService(db)
+        errors = user_config_service.validate_config(request.config)
         return {
             "success": len(errors) == 0,
-            "errors": errors
+            "errors": errors,
         }
-    except Exception as e:
-        logger.error(f"Failed to validate configuration: {e}")
+    except Exception as exc:
+        logger.error("Failed to validate configuration: %s", exc)
         raise HTTPException(status_code=500, detail="Failed to validate configuration")
 
 
 @router.post("/api/config/reset/{category}")
 async def reset_config_category(
     category: str,
-    config_service: ConfigService = Depends(get_config_service),
-    user: User = Depends(get_current_admin_user)
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user_required),
 ):
-    """Reset configuration category to defaults"""
     try:
-        success = config_service.reset_to_defaults(category)
+        user_config_service = UserConfigService(db)
+        success = user_config_service.reset_to_defaults(user, category)
+        if not success:
+            raise HTTPException(status_code=400, detail=f"Failed to reset configuration for {category}")
 
-        if success:
-            return {
-                "success": True,
-                "message": f"Configuration for {category} reset to defaults"
-            }
-        else:
-            raise HTTPException(status_code=500, detail=f"Failed to reset configuration for {category}")
-
-    except Exception as e:
-        logger.error(f"Failed to reset configuration for category {category}: {e}")
+        return {
+            "success": True,
+            "message": f"Configuration for {category} reset to defaults",
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error("Failed to reset configuration for category %s: %s", category, exc)
         raise HTTPException(status_code=500, detail=f"Failed to reset configuration for {category}")
 
 
 @router.post("/api/config/reset")
 async def reset_all_config(
-    config_service: ConfigService = Depends(get_config_service),
-    user: User = Depends(get_current_admin_user)
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user_required),
 ):
-    """Reset all configuration to defaults"""
     try:
-        success = config_service.reset_to_defaults()
+        user_config_service = UserConfigService(db)
+        success = user_config_service.reset_to_defaults(user)
+        if not success:
+            raise HTTPException(status_code=400, detail="Failed to reset configuration")
 
-        if success:
-            return {
-                "success": True,
-                "message": "All configuration reset to defaults"
-            }
-        else:
-            raise HTTPException(status_code=500, detail="Failed to reset configuration")
-
-    except Exception as e:
-        logger.error(f"Failed to reset configuration: {e}")
+        return {"success": True, "message": "All configuration reset to defaults"}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error("Failed to reset configuration: %s", exc)
         raise HTTPException(status_code=500, detail="Failed to reset configuration")
 
 
-# Generic category route last
 @router.post("/api/config/{category}")
 async def update_config_by_category(
     category: str,
     request: ConfigUpdateRequest,
-    config_service: ConfigService = Depends(get_config_service),
-    user: User = Depends(get_current_admin_user)
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user_required),
 ):
-    """Update configuration values for a specific category"""
     try:
-        # Validate configuration
-        errors = config_service.validate_config(request.config)
+        user_config_service = UserConfigService(db)
+        errors = user_config_service.validate_config(request.config, category=category)
         if errors:
-            return {
-                "success": False,
-                "errors": errors
-            }
+            return {"success": False, "errors": errors}
 
-        # Update configuration
-        success = config_service.update_config_by_category(category, request.config)
-
-        if success:
-            reload_ai_config()
-            return {
-                "success": True,
-                "message": f"Configuration for {category} updated successfully"
-            }
-        else:
-            raise HTTPException(status_code=500, detail=f"Failed to update configuration for {category}")
-
-    except Exception as e:
-        logger.error(f"Failed to update configuration for category {category}: {e}")
+        user_config_service.update_config_by_category(user, category, request.config)
+        return {
+            "success": True,
+            "message": f"Configuration for {category} updated successfully",
+        }
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        logger.error("Failed to update configuration for category %s: %s", category, exc)
         raise HTTPException(status_code=500, detail=f"Failed to update configuration for {category}")
-
-
-
-
-
-

@@ -29,8 +29,10 @@ from ..services.pyppeteer_pdf_converter import get_pdf_converter
 from ..core.config import ai_config
 from ..ai import get_ai_provider, get_role_provider, AIMessage, MessageRole
 from ..auth.middleware import get_current_user_required, get_current_user_optional
+from ..auth.project_access import can_manage_project
 from ..database.models import User
 from ..database.database import get_db
+from ..services.user_config_service import UserConfigService, get_current_actor_all_config
 from sqlalchemy.orm import Session
 from ..utils.thread_pool import run_blocking_io, to_thread
 import re
@@ -138,6 +140,10 @@ class ImagePPTXExportRequest(BaseModel):
     slides: Optional[List[Dict[str, Any]]] = None  # 包含index, html_content, title
     images: Optional[List[Dict[str, Any]]] = None  # 包含index, data(base64), width, height (向后兼容)
 
+class ProjectMemberCreateRequest(BaseModel):
+    email: str
+    role: str = "viewer"
+
 class SlideBatchRegenerateRequest(BaseModel):
     """Batch slide regeneration request (0-based indices)."""
     slide_indices: Optional[List[int]] = None
@@ -146,6 +152,15 @@ class SlideBatchRegenerateRequest(BaseModel):
     topic: Optional[str] = None
     requirements: Optional[str] = None
     language: str = "zh"
+
+
+def _get_runtime_generation_params() -> Dict[str, Any]:
+    actor_config = get_current_actor_all_config() or {}
+    return {
+        "max_tokens": int(actor_config.get("max_tokens", ai_config.max_tokens)),
+        "temperature": float(actor_config.get("temperature", ai_config.temperature)),
+        "top_p": float(actor_config.get("top_p", ai_config.top_p)),
+    }
 
 # Helper function to extract slides from HTML content
 async def _extract_slides_from_html(slides_html: str, existing_slides_data: list) -> list:
@@ -255,7 +270,7 @@ async def web_home(
     """Main web interface home page - redirect to dashboard for existing users"""
     # Check if user has projects, if so redirect to dashboard
     try:
-        projects_response = await ppt_service.project_manager.list_projects(page=1, page_size=1)
+        projects_response = await ppt_service.project_manager.list_projects(page=1, page_size=1, actor=user)
         if projects_response.total > 0:
             # User has projects, redirect to dashboard
             from fastapi.responses import RedirectResponse
@@ -273,16 +288,15 @@ async def web_home(
 @router.get("/ai-config", response_class=HTMLResponse)
 async def web_ai_config(
     request: Request,
-    user: User = Depends(get_current_user_required)
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user_required),
 ):
-    """AI configuration page"""
-    from ..services.config_service import get_config_service
-
-    config_service = get_config_service()
-    current_config = config_service.get_all_config()
+    """Personal AI configuration page."""
+    user_config_service = UserConfigService(db)
+    current_config = user_config_service.get_all_config(user)
 
     # "gemini" is an alias for the Google provider; the UI exposes it as "google".
-    current_provider = ai_config.default_ai_provider
+    current_provider = current_config.get("default_ai_provider", "openai")
     if (isinstance(current_provider, str) and current_provider.strip().lower() == "gemini"):
         current_provider = "google"
 
@@ -297,12 +311,33 @@ async def web_ai_config(
         "302ai",
     ]
 
+    provider_keys = {
+        "openai": ("openai_api_key",),
+        "deepseek": ("deepseek_api_key",),
+        "kimi": ("kimi_api_key",),
+        "minimax": ("minimax_api_key",),
+        "anthropic": ("anthropic_api_key",),
+        "google": ("google_api_key",),
+        "ollama": (),
+        "302ai": ("302ai_api_key",),
+    }
+    provider_status = {
+        provider: (
+            True if provider == "ollama"
+            else any(str(current_config.get(key) or "").strip() for key in provider_keys.get(provider, ()))
+        )
+        for provider in supported_providers
+    }
+    available_providers = [
+        provider for provider in supported_providers if provider_status.get(provider, False)
+    ]
+
     return templates.TemplateResponse("ai_config.html", {
         "request": request,
         "current_provider": current_provider,
-        "available_providers": ai_config.get_available_providers(),
+        "available_providers": available_providers,
         "supported_providers": supported_providers,
-        "provider_status": {provider: ai_config.is_provider_available(provider) for provider in supported_providers},
+        "provider_status": provider_status,
         "current_config": current_config,
         "user": user.to_dict()
     })
@@ -751,12 +786,13 @@ async def web_research_status(
 @router.get("/dashboard", response_class=HTMLResponse)
 async def web_dashboard(
     request: Request,
-    user: User = Depends(get_current_user_required)
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user_required),
 ):
     """Project dashboard with overview"""
     try:
         # Get project statistics
-        projects_response = await ppt_service.project_manager.list_projects(page=1, page_size=100)
+        projects_response = await ppt_service.project_manager.list_projects(page=1, page_size=100, actor=user)
         projects = projects_response.projects
 
         total_projects = len(projects)
@@ -775,6 +811,8 @@ async def web_dashboard(
                 if todo_board:
                     active_todo_boards.append(todo_board)
 
+        readiness_summary = UserConfigService(db).get_readiness_summary(user)
+
         return templates.TemplateResponse("project_dashboard.html", {
             "request": request,
             "total_projects": total_projects,
@@ -782,7 +820,11 @@ async def web_dashboard(
             "in_progress_projects": in_progress_projects,
             "draft_projects": draft_projects,
             "recent_projects": recent_projects,
-            "active_todo_boards": active_todo_boards[:3]  # Show max 3 boards
+            "active_todo_boards": active_todo_boards[:3],  # Show max 3 boards
+            "ai_generation_ready": readiness_summary["ai_generation_ready"],
+            "research_ready": readiness_summary["research_ready"],
+            "image_ready": readiness_summary["image_ready"],
+            "ai_readiness_hint": UserConfigService.READINESS_HINT,
         })
 
     except Exception as e:
@@ -796,13 +838,16 @@ async def web_projects_list(
     request: Request,
     page: int = 1,
     status: str = None,
-    user: User = Depends(get_current_user_required)
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user_required),
 ):
     """List all projects"""
     try:
         projects_response = await ppt_service.project_manager.list_projects(
-            page=page, page_size=10, status=status
+            page=page, page_size=10, status=status, actor=user
         )
+
+        readiness_summary = UserConfigService(db).get_readiness_summary(user)
 
         return templates.TemplateResponse("projects_list.html", {
             "request": request,
@@ -810,7 +855,11 @@ async def web_projects_list(
             "total": projects_response.total,
             "page": projects_response.page,
             "page_size": projects_response.page_size,
-            "status_filter": status
+            "status_filter": status,
+            "ai_generation_ready": readiness_summary["ai_generation_ready"],
+            "research_ready": readiness_summary["research_ready"],
+            "image_ready": readiness_summary["image_ready"],
+            "ai_readiness_hint": UserConfigService.READINESS_HINT,
         })
 
     except Exception as e:
@@ -827,8 +876,13 @@ async def web_project_detail(
 ):
     """Project detail page"""
     try:
-        project = await ppt_service.project_manager.get_project(project_id)
+        project = await ppt_service.project_manager.get_project(project_id, actor=user)
         if not project:
+            if await ppt_service.project_manager.project_exists(project_id):
+                return templates.TemplateResponse("error.html", {
+                    "request": request,
+                    "error": "您无权访问该项目"
+                }, status_code=403)
             return templates.TemplateResponse("error.html", {
                 "request": request,
                 "error": "Project not found"
@@ -836,12 +890,17 @@ async def web_project_detail(
 
         todo_board = await ppt_service.get_project_todo_board(project_id)
         versions = await ppt_service.project_manager.get_project_versions(project_id)
+        current_project_role = await ppt_service.project_manager.get_project_role(project_id, actor=user)
+        project_members = await ppt_service.project_manager.list_project_members(project_id, actor=user)
 
         return templates.TemplateResponse("project_detail.html", {
             "request": request,
             "project": project,
             "todo_board": todo_board,
-            "versions": versions
+            "versions": versions,
+            "project_members": project_members,
+            "current_project_role": current_project_role,
+            "can_manage_members": can_manage_project(current_project_role),
         })
 
     except Exception as e:
@@ -965,6 +1024,120 @@ async def web_project_fullscreen(
             "error": f"加载演示时出错: {str(e)}"
         })
 
+@router.get("/api/projects/{project_id}/members")
+async def get_project_members(
+    project_id: str,
+    user: User = Depends(get_current_user_required)
+):
+    """List project members visible to the current actor."""
+    try:
+        from ..services.db_project_manager import DatabaseProjectManager
+        db_manager = DatabaseProjectManager()
+        project = await db_manager.get_project(project_id, actor=user)
+
+        if not project:
+            if await db_manager.project_exists(project_id):
+                raise HTTPException(status_code=403, detail="您无权访问该项目")
+            raise HTTPException(status_code=404, detail="项目未找到")
+
+        role = await db_manager.get_project_role(project_id, actor=user)
+        members = await db_manager.list_project_members(project_id, actor=user)
+        return {
+            "members": members,
+            "current_role": role,
+            "can_manage_members": can_manage_project(role),
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error getting project members: {e}")
+        raise HTTPException(status_code=500, detail=f"获取项目成员失败: {str(e)}")
+
+@router.post("/api/projects/{project_id}/members")
+async def add_project_member(
+    project_id: str,
+    member_request: ProjectMemberCreateRequest,
+    user: User = Depends(get_current_user_required)
+):
+    """Add or update a project member by email."""
+    try:
+        from ..services.db_project_manager import DatabaseProjectManager
+        db_manager = DatabaseProjectManager()
+        project = await db_manager.get_project(project_id, actor=user)
+
+        if not project:
+            if await db_manager.project_exists(project_id):
+                raise HTTPException(status_code=403, detail="您无权访问该项目")
+            raise HTTPException(status_code=404, detail="项目未找到")
+
+        role = await db_manager.get_project_role(project_id, actor=user)
+        if not can_manage_project(role):
+            raise HTTPException(status_code=403, detail="您无权管理该项目成员")
+
+        member = await db_manager.add_project_member(
+            project_id,
+            email=member_request.email,
+            role=member_request.role,
+            actor=user,
+        )
+
+        return {
+            "success": True,
+            "member": member,
+            "message": "项目成员已更新"
+        }
+
+    except HTTPException:
+        raise
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.error(f"Error adding project member: {e}")
+        raise HTTPException(status_code=500, detail=f"添加项目成员失败: {str(e)}")
+
+@router.delete("/api/projects/{project_id}/members/{member_user_id}")
+async def remove_project_member(
+    project_id: str,
+    member_user_id: int,
+    user: User = Depends(get_current_user_required)
+):
+    """Remove a project member."""
+    try:
+        from ..services.db_project_manager import DatabaseProjectManager
+        db_manager = DatabaseProjectManager()
+        project = await db_manager.get_project(project_id, actor=user)
+
+        if not project:
+            if await db_manager.project_exists(project_id):
+                raise HTTPException(status_code=403, detail="您无权访问该项目")
+            raise HTTPException(status_code=404, detail="项目未找到")
+
+        role = await db_manager.get_project_role(project_id, actor=user)
+        if not can_manage_project(role):
+            raise HTTPException(status_code=403, detail="您无权管理该项目成员")
+
+        removed = await db_manager.remove_project_member(project_id, member_user_id, actor=user)
+        if not removed:
+            raise HTTPException(status_code=404, detail="项目成员未找到")
+
+        return {
+            "success": True,
+            "message": "项目成员已移除"
+        }
+
+    except HTTPException:
+        raise
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.error(f"Error removing project member: {e}")
+        raise HTTPException(status_code=500, detail=f"移除项目成员失败: {str(e)}")
+
 @router.get("/share/{share_token}", response_class=HTMLResponse)
 async def web_shared_presentation(
     request: Request,
@@ -1075,10 +1248,16 @@ async def get_project_slides_data(
         # 直接从数据库获取最新数据
         from ..services.db_project_manager import DatabaseProjectManager
         db_manager = DatabaseProjectManager()
-        project = await db_manager.get_project(project_id)
+        project = await db_manager.get_project(project_id, actor=user)
 
         if not project:
+            if await db_manager.project_exists(project_id):
+                raise HTTPException(status_code=403, detail="您无权访问该项目")
             raise HTTPException(status_code=404, detail="项目未找到")
+
+        role = await db_manager.get_project_role(project_id, actor=user)
+        if not can_manage_project(role):
+            raise HTTPException(status_code=403, detail="您无权管理该项目分享设置")
 
         if not project.slides_data or len(project.slides_data) == 0:
             return {
@@ -1115,10 +1294,16 @@ async def generate_share_link(
         # Verify project exists and belongs to user
         from ..services.db_project_manager import DatabaseProjectManager
         db_manager = DatabaseProjectManager()
-        project = await db_manager.get_project(project_id)
+        project = await db_manager.get_project(project_id, actor=user)
 
         if not project:
+            if await db_manager.project_exists(project_id):
+                raise HTTPException(status_code=403, detail="您无权访问该项目")
             raise HTTPException(status_code=404, detail="项目未找到")
+
+        role = await db_manager.get_project_role(project_id, actor=user)
+        if not can_manage_project(role):
+            raise HTTPException(status_code=403, detail="您无权管理该项目分享设置")
 
         # Generate share token
         share_token = share_service.generate_share_token(project_id)
@@ -1278,7 +1463,7 @@ async def web_create_project(
         )
 
         # Create project with TODO board (without starting workflow yet)
-        project = await ppt_service.project_manager.create_project(project_request)
+        project = await ppt_service.project_manager.create_project(project_request, actor=user)
 
         # Update project status to in_progress
         await ppt_service.project_manager.update_project_status(project.project_id, "in_progress")
@@ -2070,6 +2255,7 @@ async def stream_stage_response(
 
             except Exception as e:
                 # Fallback to basic stage execution
+                runtime_params = _get_runtime_generation_params()
                 prompt = f"""
 作为PPT生成助手，请完成以下阶段任务：
 
@@ -2086,9 +2272,9 @@ async def stream_stage_response(
                 # Stream AI response using real streaming
                 async for chunk in ppt_service.ai_provider.stream_text_completion(
                     prompt=prompt,
-                    max_tokens=2000,
-                    temperature=ai_config.temperature,
-                    top_p=ai_config.top_p
+                    max_tokens=min(2000, runtime_params["max_tokens"]),
+                    temperature=runtime_params["temperature"],
+                    top_p=runtime_params["top_p"],
                 ):
                     if chunk:
                         yield f"data: {json.dumps({'content': chunk, 'done': False})}\n\n"
@@ -2215,8 +2401,10 @@ async def get_project_data(
 ):
     """Get project data for real-time updates"""
     try:
-        project = await ppt_service.project_manager.get_project(project_id)
+        project = await ppt_service.project_manager.get_project(project_id, actor=user)
         if not project:
+            if await ppt_service.project_manager.project_exists(project_id):
+                raise HTTPException(status_code=403, detail="您无权访问该项目")
             raise HTTPException(status_code=404, detail="Project not found")
 
         return {
@@ -2228,6 +2416,8 @@ async def get_project_data(
             "updated_at": project.updated_at
         }
 
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -2925,12 +3115,13 @@ async def ai_slide_edit(
         messages.append(AIMessage(role=MessageRole.USER, content=context))
 
         # 调用AI生成回复
+        runtime_params = _get_runtime_generation_params()
         response = await provider.chat_completion(
             messages=messages,
-            max_tokens=ai_config.max_tokens,
-            temperature=ai_config.temperature,
-            top_p=ai_config.top_p,
-            model=settings.get('model')
+            max_tokens=runtime_params["max_tokens"],
+            temperature=runtime_params["temperature"],
+            top_p=runtime_params["top_p"],
+            model=settings.get('model'),
         )
 
         ai_response = response.content
@@ -3080,13 +3271,14 @@ async def ai_slide_edit_stream(
 
                 # 流式生成AI回复
                 full_response = ""
+                runtime_params = _get_runtime_generation_params()
                 if hasattr(provider, 'stream_chat_completion'):
                     async for chunk in provider.stream_chat_completion(
                         messages=messages,
-                        max_tokens=ai_config.max_tokens,
-                        temperature=ai_config.temperature,
-                        top_p=ai_config.top_p,
-                        model=settings.get('model')
+                        max_tokens=runtime_params["max_tokens"],
+                        temperature=runtime_params["temperature"],
+                        top_p=runtime_params["top_p"],
+                        model=settings.get('model'),
                     ):
                         if chunk:
                             full_response += chunk
@@ -3094,10 +3286,10 @@ async def ai_slide_edit_stream(
                 else:
                     response = await provider.chat_completion(
                         messages=messages,
-                        max_tokens=ai_config.max_tokens,
-                        temperature=ai_config.temperature,
-                        top_p=ai_config.top_p,
-                        model=settings.get('model')
+                        max_tokens=runtime_params["max_tokens"],
+                        temperature=runtime_params["temperature"],
+                        top_p=runtime_params["top_p"],
+                        model=settings.get('model'),
                     )
                     if response.content:
                         full_response = response.content
@@ -3214,12 +3406,13 @@ async def ai_slide_native_dialog_stream(
                 yield f"data: {json.dumps({'type': 'start', 'content': ''})}\n\n"
 
                 full_response = ""
+                runtime_params = _get_runtime_generation_params()
                 if hasattr(provider, "stream_chat_completion"):
                     async for chunk in provider.stream_chat_completion(
                         messages=messages,
-                        max_tokens=ai_config.max_tokens,
-                        temperature=ai_config.temperature,
-                        top_p=ai_config.top_p,
+                        max_tokens=runtime_params["max_tokens"],
+                        temperature=runtime_params["temperature"],
+                        top_p=runtime_params["top_p"],
                         model=settings.get("model"),
                     ):
                         if chunk:
@@ -3228,9 +3421,9 @@ async def ai_slide_native_dialog_stream(
                 else:
                     response = await provider.chat_completion(
                         messages=messages,
-                        max_tokens=ai_config.max_tokens,
-                        temperature=ai_config.temperature,
-                        top_p=ai_config.top_p,
+                        max_tokens=runtime_params["max_tokens"],
+                        temperature=runtime_params["temperature"],
+                        top_p=runtime_params["top_p"],
                         model=settings.get("model"),
                     )
                     if response.content:
@@ -3439,11 +3632,13 @@ async def ai_optimize_outline(
         ]
         
         # 调用AI生成回复
+        runtime_params = _get_runtime_generation_params()
         response = await provider.chat_completion(
             messages=messages,
-            temperature=ai_config.temperature,
-            top_p=ai_config.top_p,
-            model=settings.get('model')
+            max_tokens=runtime_params["max_tokens"],
+            temperature=runtime_params["temperature"],
+            top_p=runtime_params["top_p"],
+            model=settings.get('model'),
         )
         
         ai_response = response.content
@@ -4019,12 +4214,13 @@ async def ai_enhance_bullet_point(
 """
 
         # 调用AI生成增强内容
+        runtime_params = _get_runtime_generation_params()
         response = await provider.text_completion(
             prompt=context,
-            max_tokens=ai_config.max_tokens // 2,  # 使用较小的token限制
-            temperature=ai_config.temperature,
-            top_p=ai_config.top_p,
-            model=settings.get('model')
+            max_tokens=max(1, runtime_params["max_tokens"] // 2),  # 使用较小的token限制
+            temperature=runtime_params["temperature"],
+            top_p=runtime_params["top_p"],
+            model=settings.get('model'),
         )
 
         enhanced_text = response.content.strip()
@@ -4112,12 +4308,13 @@ async def ai_enhance_all_bullet_points(
 """
 
         # 调用AI生成增强内容
+        runtime_params = _get_runtime_generation_params()
         response = await provider.text_completion(
             prompt=context,
-            max_tokens=ai_config.max_tokens,  # 使用完整的token限制，因为要处理多个要点
-            temperature=ai_config.temperature,
-            top_p=ai_config.top_p,
-            model=settings.get('model')
+            max_tokens=runtime_params["max_tokens"],  # 使用完整的token限制，因为要处理多个要点
+            temperature=runtime_params["temperature"],
+            top_p=runtime_params["top_p"],
+            model=settings.get('model'),
         )
 
         enhanced_content = response.content.strip()

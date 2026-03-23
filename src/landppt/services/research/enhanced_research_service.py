@@ -19,6 +19,7 @@ from ...core.config import ai_config
 from ..deep_research_service import DEEPResearchService, ResearchReport, ResearchStep
 from .searxng_provider import SearXNGContentProvider, SearXNGSearchResponse
 from .content_extractor import WebContentExtractor, ExtractedContent
+from ..user_config_service import get_current_actor_all_config
 
 logger = logging.getLogger(__name__)
 
@@ -60,26 +61,57 @@ class EnhancedResearchService:
         self.deep_research_service = DEEPResearchService()
         self.searxng_provider = SearXNGContentProvider()
         self.content_extractor = WebContentExtractor()
-        
-        # Text processing - 使用基于 max_tokens 的简单快速分块策略
+        self._fast_chunker_cls = None
         try:
-            # 尝试导入 FastChunker
             import sys
             import os
             sys.path.append(os.path.join(os.path.dirname(__file__), '..', '..', '..'))
             from summeryanyfile.core.chunkers.fast_chunker import FastChunker
 
-            self.text_splitter = FastChunker(max_tokens=ai_config.max_tokens)
-            logger.info(f"使用 FastChunker 进行文本分块，max_tokens={ai_config.max_tokens}")
+            self._fast_chunker_cls = FastChunker
         except ImportError as e:
             logger.warning(f"无法导入 FastChunker，使用简单分块策略: {e}")
-            # 回退到简单的分块策略
-            self.text_splitter = None
-        
+
     @property
     def ai_provider(self):
         """Get AI provider"""
         return get_ai_provider()
+
+    def _get_runtime_config(self) -> Dict[str, Any]:
+        actor_config = get_current_actor_all_config()
+        if actor_config is not None:
+            return {
+                "default_ai_provider": actor_config.get("default_ai_provider", ai_config.default_ai_provider),
+                "max_tokens": actor_config.get("max_tokens", ai_config.max_tokens),
+                "research_provider": actor_config.get("research_provider", ai_config.research_provider),
+                "research_enable_content_extraction": actor_config.get(
+                    "research_enable_content_extraction",
+                    ai_config.research_enable_content_extraction,
+                ),
+                "research_max_content_length": actor_config.get(
+                    "research_max_content_length",
+                    ai_config.research_max_content_length,
+                ),
+                "research_extraction_timeout": actor_config.get(
+                    "research_extraction_timeout",
+                    ai_config.research_extraction_timeout,
+                ),
+            }
+        return {
+            "default_ai_provider": ai_config.default_ai_provider,
+            "max_tokens": ai_config.max_tokens,
+            "research_provider": ai_config.research_provider,
+            "research_enable_content_extraction": ai_config.research_enable_content_extraction,
+            "research_max_content_length": ai_config.research_max_content_length,
+            "research_extraction_timeout": ai_config.research_extraction_timeout,
+        }
+
+    def _get_text_splitter(self):
+        if self._fast_chunker_cls is None:
+            return None
+        max_tokens = self._get_runtime_config()["max_tokens"]
+        logger.info(f"使用 FastChunker 进行文本分块，max_tokens={max_tokens}")
+        return self._fast_chunker_cls(max_tokens=max_tokens)
     
     def is_available(self) -> bool:
         """Check if enhanced research service is available"""
@@ -109,10 +141,11 @@ class EnhancedResearchService:
         Returns:
             文本块列表
         """
-        if self.text_splitter:
+        text_splitter = self._get_text_splitter()
+        if text_splitter:
             # 使用 FastChunker
             try:
-                chunks = self.text_splitter.chunk_text(text)
+                chunks = text_splitter.chunk_text(text)
                 return [chunk.content for chunk in chunks]
             except Exception as e:
                 logger.warning(f"FastChunker 分块失败，使用简单分块策略: {e}")
@@ -135,8 +168,9 @@ class EnhancedResearchService:
 
         # 估算每个 token 约 4 个字符
         chars_per_token = 4.0
-        chunk_size_tokens = ai_config.max_tokens // 3  # 使用 max_tokens 的 1/3
-        chunk_overlap_tokens = ai_config.max_tokens // 10  # 重叠 1/10
+        max_tokens = self._get_runtime_config()["max_tokens"]
+        chunk_size_tokens = max_tokens // 3  # 使用 max_tokens 的 1/3
+        chunk_overlap_tokens = max_tokens // 10  # 重叠 1/10
 
         max_chars = int(chunk_size_tokens * chars_per_token)
         overlap_chars = int(chunk_overlap_tokens * chars_per_token)
@@ -302,7 +336,7 @@ class EnhancedResearchService:
         try:
             response = await self.ai_provider.text_completion(
                 prompt=prompt,
-                max_tokens=min(ai_config.max_tokens, 2000),
+                max_tokens=min(self._get_runtime_config()["max_tokens"], 2000),
                 temperature=0.7
             )
             # Extract text content from AIResponse object
@@ -344,8 +378,9 @@ class EnhancedResearchService:
         )
         
         # Determine which providers to use based on configuration
-        use_tavily = ai_config.research_provider in ['tavily', 'both'] and self.deep_research_service.is_available()
-        use_searxng = ai_config.research_provider in ['searxng', 'both'] and self.searxng_provider.is_available()
+        runtime_config = self._get_runtime_config()
+        use_tavily = runtime_config["research_provider"] in ['tavily', 'both'] and self.deep_research_service.is_available()
+        use_searxng = runtime_config["research_provider"] in ['searxng', 'both'] and self.searxng_provider.is_available()
         
         # Execute searches with available providers
         search_tasks = []
@@ -379,7 +414,7 @@ class EnhancedResearchService:
         step.searxng_results = searxng_results
         
         # Extract content from URLs if enabled
-        if ai_config.research_enable_content_extraction:
+        if runtime_config["research_enable_content_extraction"]:
             urls = self._collect_urls_from_results(tavily_results, searxng_results)
             if urls:
                 step.extracted_content = await self.content_extractor.extract_multiple(
@@ -493,7 +528,7 @@ class EnhancedResearchService:
         try:
             analysis_response = await self.ai_provider.text_completion(
                 prompt=analysis_prompt,
-                max_tokens=min(ai_config.max_tokens, 1000),
+                max_tokens=min(self._get_runtime_config()["max_tokens"], 1000),
                 temperature=0.3
             )
             # Extract text content from AIResponse object
@@ -562,7 +597,7 @@ class EnhancedResearchService:
         try:
             comprehensive_analysis_response = await self.ai_provider.text_completion(
                 prompt=analysis_prompt,
-                max_tokens=min(ai_config.max_tokens, 1500),
+                max_tokens=min(self._get_runtime_config()["max_tokens"], 1500),
                 temperature=0.3
             )
             # Extract text content from AIResponse object
@@ -635,7 +670,7 @@ class EnhancedResearchService:
         try:
             executive_summary_response = await self.ai_provider.text_completion(
                 prompt=summary_prompt,
-                max_tokens=min(ai_config.max_tokens, 1200),
+                max_tokens=min(self._get_runtime_config()["max_tokens"], 1200),
                 temperature=0.3
             )
             # Extract text content from AIResponse object
@@ -660,19 +695,20 @@ class EnhancedResearchService:
 
     def get_status(self) -> Dict[str, Any]:
         """Get enhanced research service status"""
+        runtime_config = self._get_runtime_config()
         return {
             'service': 'enhanced_research',
             'available': self.is_available(),
             'providers': {
                 'tavily': self.deep_research_service.is_available(),
                 'searxng': self.searxng_provider.is_available(),
-                'content_extraction': ai_config.research_enable_content_extraction
+                'content_extraction': runtime_config["research_enable_content_extraction"]
             },
             'configuration': {
-                'research_provider': ai_config.research_provider,
-                'enable_content_extraction': ai_config.research_enable_content_extraction,
-                'max_content_length': ai_config.research_max_content_length,
-                'extraction_timeout': ai_config.research_extraction_timeout
+                'research_provider': runtime_config["research_provider"],
+                'enable_content_extraction': runtime_config["research_enable_content_extraction"],
+                'max_content_length': runtime_config["research_max_content_length"],
+                'extraction_timeout': runtime_config["research_extraction_timeout"]
             },
-            'ai_provider': ai_config.default_ai_provider
+            'ai_provider': runtime_config["default_ai_provider"]
         }

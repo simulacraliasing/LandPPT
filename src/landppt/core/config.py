@@ -549,6 +549,19 @@ class AppConfig(BaseSettings):
     # Security Configuration
     secret_key: str = Field(default="your-secret-key-here", env="SECRET_KEY")
     access_token_expire_minutes: int = Field(default=30, env="ACCESS_TOKEN_EXPIRE_MINUTES")
+    allowed_registration_domain: str = Field(default="shanshui.org", env="ALLOWED_REGISTRATION_DOMAIN")
+    registration_code_expire_seconds: int = Field(default=600, env="REGISTRATION_CODE_EXPIRE_SECONDS")
+    registration_send_cooldown_seconds: int = Field(default=60, env="REGISTRATION_SEND_COOLDOWN_SECONDS")
+    registration_hourly_limit: int = Field(default=5, env="REGISTRATION_HOURLY_LIMIT")
+
+    # SMTP Configuration
+    smtp_host: Optional[str] = Field(default=None, env="SMTP_HOST")
+    smtp_port: int = Field(default=587, env="SMTP_PORT")
+    smtp_username: Optional[str] = Field(default=None, env="SMTP_USERNAME")
+    smtp_password: Optional[str] = Field(default=None, env="SMTP_PASSWORD")
+    smtp_use_tls: bool = Field(default=True, env="SMTP_USE_TLS")
+    smtp_from_email: Optional[str] = Field(default=None, env="SMTP_FROM_EMAIL")
+    smtp_from_name: str = Field(default="LandPPT", env="SMTP_FROM_NAME")
     
     # File Upload Configuration
     max_file_size: int = Field(default=10 * 1024 * 1024, env="MAX_FILE_SIZE")  # 10MB

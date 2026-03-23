@@ -13,6 +13,7 @@ from ..api.models import (
     PPTProject, TodoBoard, TodoStage, ProjectListResponse,
     PPTGenerationRequest, PPTOutline, EnhancedPPTOutline
 )
+from ..auth.project_access import get_current_actor
 from ..database.service import DatabaseService
 from ..database.database import get_async_db
 
@@ -31,12 +32,15 @@ class DatabaseProjectManager:
         from ..database.database import AsyncSessionLocal
         session = AsyncSessionLocal()
         return DatabaseService(session)
+
+    def _resolve_actor(self, actor=None):
+        return actor or get_current_actor()
     
-    async def create_project(self, request: PPTGenerationRequest) -> PPTProject:
+    async def create_project(self, request: PPTGenerationRequest, actor=None) -> PPTProject:
         """Create a new PPT project with TODO board"""
         db_service = await self._get_db_service()
         try:
-            project = await db_service.create_project(request)
+            project = await db_service.create_project(request, actor=self._resolve_actor(actor))
             logger.info(f"Created project {project.project_id}: {project.title}")
             return project
         finally:
@@ -78,20 +82,58 @@ class DatabaseProjectManager:
         """Compatibility method for EnhancedPPTService"""
         return await self.update_todo_board_after_requirements(project_id, confirmed_requirements)
     
-    async def get_project(self, project_id: str) -> Optional[PPTProject]:
+    async def get_project(self, project_id: str, actor=None) -> Optional[PPTProject]:
         """Get project by ID"""
         db_service = await self._get_db_service()
         try:
-            return await db_service.get_project(project_id)
+            return await db_service.get_project(project_id, actor=self._resolve_actor(actor))
+        finally:
+            await db_service.session.close()
+
+    async def project_exists(self, project_id: str) -> bool:
+        db_service = await self._get_db_service()
+        try:
+            return await db_service.project_exists(project_id)
+        finally:
+            await db_service.session.close()
+
+    async def get_project_role(self, project_id: str, actor=None) -> Optional[str]:
+        db_service = await self._get_db_service()
+        try:
+            return await db_service.get_project_role(project_id, self._resolve_actor(actor))
+        finally:
+            await db_service.session.close()
+
+    async def list_project_members(self, project_id: str, actor=None) -> List[Dict[str, Any]]:
+        db_service = await self._get_db_service()
+        try:
+            project = await db_service.get_project(project_id, actor=self._resolve_actor(actor))
+            if not project:
+                return []
+            return await db_service.list_project_members(project_id)
+        finally:
+            await db_service.session.close()
+
+    async def add_project_member(self, project_id: str, email: str, role: str, actor=None) -> Dict[str, Any]:
+        db_service = await self._get_db_service()
+        try:
+            return await db_service.add_project_member(project_id, email=email, role=role)
+        finally:
+            await db_service.session.close()
+
+    async def remove_project_member(self, project_id: str, user_id: int, actor=None) -> bool:
+        db_service = await self._get_db_service()
+        try:
+            return await db_service.remove_project_member(project_id, user_id)
         finally:
             await db_service.session.close()
     
     async def list_projects(self, page: int = 1, page_size: int = 10,
-                          status: Optional[str] = None) -> ProjectListResponse:
+                          status: Optional[str] = None, actor=None) -> ProjectListResponse:
         """List projects with pagination"""
         db_service = await self._get_db_service()
         try:
-            return await db_service.list_projects(page, page_size, status)
+            return await db_service.list_projects(page, page_size, status, actor=self._resolve_actor(actor))
         finally:
             await db_service.session.close()
     

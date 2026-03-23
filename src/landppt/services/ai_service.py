@@ -9,6 +9,7 @@ from typing import Dict, Any, List, Optional
 from ..api.models import ChatCompletionRequest, CompletionRequest, PPTGenerationRequest
 from ..ai import get_ai_provider, AIMessage, MessageRole
 from ..core.config import ai_config
+from .user_config_service import get_current_actor_all_config
 
 logger = logging.getLogger(__name__)
 
@@ -64,8 +65,21 @@ class AIService:
     @property
     def ai_provider(self):
         """Dynamically get AI provider to ensure latest config"""
-        provider_name = self.provider_name or ai_config.default_ai_provider
-        return get_ai_provider(provider_name)
+        return get_ai_provider(self.provider_name)
+
+    def _get_runtime_generation_params(self) -> Dict[str, Any]:
+        actor_config = get_current_actor_all_config()
+        if actor_config is not None:
+            return {
+                "max_tokens": actor_config.get("max_tokens", ai_config.max_tokens),
+                "temperature": actor_config.get("temperature", ai_config.temperature),
+                "top_p": actor_config.get("top_p", ai_config.top_p),
+            }
+        return {
+            "max_tokens": ai_config.max_tokens,
+            "temperature": ai_config.temperature,
+            "top_p": ai_config.top_p,
+        }
 
     def is_ppt_request(self, text: str) -> bool:
         """Check if the request is related to PPT generation"""
@@ -75,6 +89,7 @@ class AIService:
     async def handle_ppt_chat_request(self, request: ChatCompletionRequest) -> str:
         """Handle PPT-related chat completion request using real AI"""
         try:
+            runtime_params = self._get_runtime_generation_params()
             # Convert to AI messages
             ai_messages = []
             for msg in request.messages:
@@ -93,9 +108,9 @@ class AIService:
             # Generate response using AI provider
             response = await self.ai_provider.chat_completion(
                 messages=ai_messages,
-                max_tokens=request.max_tokens or ai_config.max_tokens,
-                temperature=request.temperature or ai_config.temperature,
-                top_p=request.top_p or ai_config.top_p
+                max_tokens=request.max_tokens or runtime_params["max_tokens"],
+                temperature=request.temperature or runtime_params["temperature"],
+                top_p=request.top_p or runtime_params["top_p"]
             )
 
             return response.content
@@ -108,6 +123,7 @@ class AIService:
     async def handle_ppt_completion_request(self, request: CompletionRequest) -> str:
         """Handle PPT-related completion request using real AI"""
         try:
+            runtime_params = self._get_runtime_generation_params()
             prompt = request.prompt if isinstance(request.prompt, str) else request.prompt[0]
 
             # Create enhanced prompt for PPT generation
@@ -116,9 +132,9 @@ class AIService:
             # Generate response using AI provider
             response = await self.ai_provider.text_completion(
                 prompt=enhanced_prompt,
-                max_tokens=request.max_tokens or ai_config.max_tokens,
-                temperature=request.temperature or ai_config.temperature,
-                top_p=request.top_p or ai_config.top_p
+                max_tokens=request.max_tokens or runtime_params["max_tokens"],
+                temperature=request.temperature or runtime_params["temperature"],
+                top_p=request.top_p or runtime_params["top_p"]
             )
 
             return response.content
@@ -131,6 +147,7 @@ class AIService:
     async def handle_general_chat_request(self, request: ChatCompletionRequest) -> str:
         """Handle general (non-PPT) chat completion request using real AI"""
         try:
+            runtime_params = self._get_runtime_generation_params()
             # Convert to AI messages
             ai_messages = []
             for msg in request.messages:
@@ -149,9 +166,9 @@ class AIService:
             # Generate response using AI provider
             response = await self.ai_provider.chat_completion(
                 messages=ai_messages,
-                max_tokens=request.max_tokens or min(ai_config.max_tokens, 1000),  # Use smaller limit for general chat
-                temperature=request.temperature or ai_config.temperature,
-                top_p=request.top_p or ai_config.top_p
+                max_tokens=request.max_tokens or min(runtime_params["max_tokens"], 1000),  # Use smaller limit for general chat
+                temperature=request.temperature or runtime_params["temperature"],
+                top_p=request.top_p or runtime_params["top_p"]
             )
 
             return response.content
@@ -164,6 +181,7 @@ class AIService:
     async def handle_general_completion_request(self, request: CompletionRequest) -> str:
         """Handle general (non-PPT) completion request using real AI"""
         try:
+            runtime_params = self._get_runtime_generation_params()
             prompt = request.prompt if isinstance(request.prompt, str) else request.prompt[0]
 
             # Create enhanced prompt for general assistance
@@ -172,9 +190,9 @@ class AIService:
             # Generate response using AI provider
             response = await self.ai_provider.text_completion(
                 prompt=enhanced_prompt,
-                max_tokens=request.max_tokens or min(ai_config.max_tokens, 1000),  # Use smaller limit for general completion
-                temperature=request.temperature or ai_config.temperature,
-                top_p=request.top_p or ai_config.top_p
+                max_tokens=request.max_tokens or min(runtime_params["max_tokens"], 1000),  # Use smaller limit for general completion
+                temperature=request.temperature or runtime_params["temperature"],
+                top_p=request.top_p or runtime_params["top_p"]
             )
 
             return response.content

@@ -2,7 +2,7 @@
 LandPPT specific API endpoints
 """
 
-from fastapi import APIRouter, HTTPException, UploadFile, File, Form, Request
+from fastapi import APIRouter, HTTPException, UploadFile, File, Form, Request, Depends
 from typing import List, Optional
 import uuid
 import json
@@ -20,6 +20,11 @@ from ..services.file_processor import FileProcessor
 from ..services.deep_research_service import DEEPResearchService
 from ..services.research_report_generator import ResearchReportGenerator
 from ..core.config import ai_config
+from ..auth.middleware import get_current_user_required
+from ..database.database import get_db
+from ..database.models import User
+from ..services.user_config_service import UserConfigService
+from sqlalchemy.orm import Session
 
 
 def filter_think_tags(content: str) -> str:
@@ -105,6 +110,16 @@ _research_service = None
 _report_generator = None
 _enhanced_research_service = None
 _enhanced_report_generator = None
+
+
+async def _get_accessible_project_or_403(project_id: str, user: User) -> PPTProject:
+    project = await ppt_service.project_manager.get_project(project_id, actor=user)
+    if project:
+        return project
+
+    if await ppt_service.project_manager.project_exists(project_id):
+        raise HTTPException(status_code=403, detail="您无权访问该项目")
+    raise HTTPException(status_code=404, detail="Project not found")
 
 def get_research_service():
     """Get research service instance (lazy initialization)"""
@@ -445,7 +460,10 @@ async def generate_outline(request: PPTGenerationRequest):
 # New Project Management Endpoints
 
 @router.post("/projects", response_model=PPTProject)
-async def create_project(request: PPTGenerationRequest):
+async def create_project(
+    request: PPTGenerationRequest,
+    user: User = Depends(get_current_user_required),
+):
     """Create a new PPT project with TODO workflow"""
     try:
         project = await ppt_service.create_project_with_workflow(request)
@@ -455,22 +473,27 @@ async def create_project(request: PPTGenerationRequest):
         raise HTTPException(status_code=500, detail=f"Error creating project: {str(e)}")
 
 @router.get("/projects", response_model=ProjectListResponse)
-async def list_projects(page: int = 1, page_size: int = 10, status: Optional[str] = None):
+async def list_projects(
+    page: int = 1,
+    page_size: int = 10,
+    status: Optional[str] = None,
+    user: User = Depends(get_current_user_required),
+):
     """List projects with pagination"""
     try:
-        return await ppt_service.project_manager.list_projects(page, page_size, status)
+        return await ppt_service.project_manager.list_projects(page, page_size, status, actor=user)
 
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error listing projects: {str(e)}")
 
 @router.get("/projects/{project_id}", response_model=PPTProject)
-async def get_project(project_id: str):
+async def get_project(
+    project_id: str,
+    user: User = Depends(get_current_user_required),
+):
     """Get project details"""
     try:
-        project = await ppt_service.project_manager.get_project(project_id)
-        if not project:
-            raise HTTPException(status_code=404, detail="Project not found")
-        return project
+        return await _get_accessible_project_or_403(project_id, user)
 
     except HTTPException:
         raise
@@ -478,10 +501,14 @@ async def get_project(project_id: str):
         raise HTTPException(status_code=500, detail=f"Error getting project: {str(e)}")
 
 @router.get("/projects/{project_id}/todo", response_model=TodoBoard)
-async def get_project_todo_board(project_id: str):
+async def get_project_todo_board(
+    project_id: str,
+    user: User = Depends(get_current_user_required),
+):
     """Get TODO board for a project"""
     try:
-        todo_board = await ppt_service.get_project_todo_board(project_id)
+        project = await _get_accessible_project_or_403(project_id, user)
+        todo_board = project.todo_board
         if not todo_board:
             raise HTTPException(status_code=404, detail="TODO board not found")
         return todo_board
@@ -492,7 +519,12 @@ async def get_project_todo_board(project_id: str):
         raise HTTPException(status_code=500, detail=f"Error getting TODO board: {str(e)}")
 
 @router.put("/projects/{project_id}/stages/{stage_id}")
-async def update_project_stage(project_id: str, stage_id: str, request: Request):
+async def update_project_stage(
+    project_id: str,
+    stage_id: str,
+    request: Request,
+    user: User = Depends(get_current_user_required),
+):
     """Update project stage status"""
     try:
         # Parse JSON body
@@ -502,6 +534,8 @@ async def update_project_stage(project_id: str, stage_id: str, request: Request)
 
         if not status:
             raise HTTPException(status_code=422, detail="Status is required")
+
+        await _get_accessible_project_or_403(project_id, user)
 
         success = await ppt_service.update_project_stage(
             project_id, stage_id, status, progress
@@ -516,7 +550,11 @@ async def update_project_stage(project_id: str, stage_id: str, request: Request)
         raise HTTPException(status_code=500, detail=f"Error updating stage: {str(e)}")
 
 @router.post("/projects/{project_id}/continue-from-stage")
-async def continue_from_stage(project_id: str, request: Request):
+async def continue_from_stage(
+    project_id: str,
+    request: Request,
+    user: User = Depends(get_current_user_required),
+):
     """Continue project workflow from a specific stage"""
     try:
         # Parse JSON body
@@ -527,9 +565,7 @@ async def continue_from_stage(project_id: str, request: Request):
             raise HTTPException(status_code=422, detail="Stage ID is required")
 
         # Get project
-        project = await ppt_service.project_manager.get_project(project_id)
-        if not project:
-            raise HTTPException(status_code=404, detail="Project not found")
+        project = await _get_accessible_project_or_403(project_id, user)
 
         # Reset stages from the specified stage onwards
         success = await ppt_service.reset_stages_from(project_id, stage_id)
@@ -554,9 +590,14 @@ async def continue_from_stage(project_id: str, request: Request):
 
 
 @router.post("/projects/{project_id}/slides/{slide_index}/lock")
-async def lock_slide(project_id: str, slide_index: int):
+async def lock_slide(
+    project_id: str,
+    slide_index: int,
+    user: User = Depends(get_current_user_required),
+):
     """Lock a slide to prevent regeneration"""
     try:
+        await _get_accessible_project_or_403(project_id, user)
         success = await ppt_service.lock_slide(project_id, slide_index)
         if not success:
             raise HTTPException(status_code=404, detail="Slide not found")
@@ -568,9 +609,14 @@ async def lock_slide(project_id: str, slide_index: int):
         raise HTTPException(status_code=500, detail=f"Error locking slide: {str(e)}")
 
 @router.post("/projects/{project_id}/slides/{slide_index}/unlock")
-async def unlock_slide(project_id: str, slide_index: int):
+async def unlock_slide(
+    project_id: str,
+    slide_index: int,
+    user: User = Depends(get_current_user_required),
+):
     """Unlock a slide to allow regeneration"""
     try:
+        await _get_accessible_project_or_403(project_id, user)
         success = await ppt_service.unlock_slide(project_id, slide_index)
         if not success:
             raise HTTPException(status_code=404, detail="Slide not found")
@@ -582,19 +628,28 @@ async def unlock_slide(project_id: str, slide_index: int):
         raise HTTPException(status_code=500, detail=f"Error unlocking slide: {str(e)}")
 
 @router.get("/projects/{project_id}/versions")
-async def get_project_versions(project_id: str):
+async def get_project_versions(
+    project_id: str,
+    user: User = Depends(get_current_user_required),
+):
     """Get all versions of a project"""
     try:
-        versions = await ppt_service.project_manager.get_project_versions(project_id)
+        project = await _get_accessible_project_or_403(project_id, user)
+        versions = await ppt_service.project_manager.get_project_versions(project.project_id)
         return {"versions": versions, "status": "success"}
 
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error getting project versions: {str(e)}")
 
 @router.post("/projects/{project_id}/versions/{version}/restore")
-async def restore_project_version(project_id: str, version: int):
+async def restore_project_version(
+    project_id: str,
+    version: int,
+    user: User = Depends(get_current_user_required),
+):
     """Restore project to a specific version"""
     try:
+        await _get_accessible_project_or_403(project_id, user)
         success = await ppt_service.project_manager.restore_project_version(project_id, version)
         if not success:
             raise HTTPException(status_code=404, detail="Project or version not found")
@@ -606,9 +661,13 @@ async def restore_project_version(project_id: str, version: int):
         raise HTTPException(status_code=500, detail=f"Error restoring project version: {str(e)}")
 
 @router.delete("/projects/{project_id}")
-async def delete_project(project_id: str):
+async def delete_project(
+    project_id: str,
+    user: User = Depends(get_current_user_required),
+):
     """Delete a project"""
     try:
+        await _get_accessible_project_or_403(project_id, user)
         success = await ppt_service.project_manager.delete_project(project_id)
         if not success:
             raise HTTPException(status_code=404, detail="Project not found")
@@ -620,9 +679,13 @@ async def delete_project(project_id: str):
         raise HTTPException(status_code=500, detail=f"Error deleting project: {str(e)}")
 
 @router.post("/projects/{project_id}/archive")
-async def archive_project(project_id: str):
+async def archive_project(
+    project_id: str,
+    user: User = Depends(get_current_user_required),
+):
     """Archive a project"""
     try:
+        await _get_accessible_project_or_403(project_id, user)
         success = await ppt_service.project_manager.archive_project(project_id)
         if not success:
             raise HTTPException(status_code=404, detail="Project not found")
@@ -1029,31 +1092,39 @@ async def cleanup_file_cache():
 # DEEP Research Endpoints
 
 @router.get("/research/status")
-async def get_research_status():
+async def get_research_status(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user_required),
+):
     """Get research service status"""
     try:
-        research_service = get_research_service()
-        if not research_service:
-            return {
-                "available": False,
-                "message": "Research service not initialized",
-                "tavily_configured": bool(ai_config.tavily_api_key)
-            }
-
-        status = research_service.get_status()
+        config_service = UserConfigService(db)
+        config = config_service.get_all_config(user)
+        ready = config_service.get_readiness_summary(user)["research_ready"]
+        status = {
+            "research_provider": config.get("research_provider", "tavily"),
+            "tavily_configured": bool(str(config.get("tavily_api_key") or "").strip()),
+            "searxng_configured": bool(str(config.get("searxng_host") or "").strip()),
+        }
         return {
-            "available": research_service.is_available(),
+            "available": ready,
             "status": status,
-            "tavily_configured": bool(ai_config.tavily_api_key)
+            "tavily_configured": status["tavily_configured"],
         }
 
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error getting research status: {str(e)}")
 
 @router.post("/research/conduct")
-async def conduct_research(topic: str, language: str = "zh"):
+async def conduct_research(
+    topic: str,
+    language: str = "zh",
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user_required),
+):
     """Conduct DEEP research on a topic"""
     try:
+        UserConfigService(db).ensure_research_ready(user)
         research_service = get_research_service()
         if not research_service or not research_service.is_available():
             raise HTTPException(
@@ -1089,6 +1160,8 @@ async def conduct_research(topic: str, language: str = "zh"):
             "message": "Research completed successfully"
         }
 
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except HTTPException:
         raise
     except Exception as e:
@@ -1171,9 +1244,15 @@ async def get_reports_directory():
 # Enhanced Research API Endpoints
 
 @router.post("/research/enhanced/conduct")
-async def conduct_enhanced_research(topic: str, language: str = "zh"):
+async def conduct_enhanced_research(
+    topic: str,
+    language: str = "zh",
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user_required),
+):
     """Conduct enhanced research using multiple providers and deep content analysis"""
     try:
+        UserConfigService(db).ensure_research_ready(user)
         enhanced_service = get_enhanced_research_service()
         if not enhanced_service or not enhanced_service.is_available():
             raise HTTPException(
@@ -1212,6 +1291,8 @@ async def conduct_enhanced_research(topic: str, language: str = "zh"):
             "report_path": report_path
         }
 
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except HTTPException:
         raise
     except Exception as e:
@@ -1220,19 +1301,26 @@ async def conduct_enhanced_research(topic: str, language: str = "zh"):
 
 
 @router.get("/research/enhanced/status")
-async def get_enhanced_research_status():
+async def get_enhanced_research_status(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user_required),
+):
     """Get enhanced research service status and configuration"""
     try:
-        enhanced_service = get_enhanced_research_service()
-        if not enhanced_service:
-            return {
-                "available": False,
-                "message": "Enhanced research service not initialized"
-            }
-
-        status = enhanced_service.get_status()
+        config_service = UserConfigService(db)
+        status = {
+            "providers": {
+                "tavily": bool(str(config_service.get_all_config(user).get("tavily_api_key") or "").strip()),
+                "searxng": bool(str(config_service.get_all_config(user).get("searxng_host") or "").strip()),
+                "content_extraction": bool(config_service.get_all_config(user).get("research_enable_content_extraction", True)),
+            },
+            "config": {
+                "research_provider": config_service.get_all_config(user).get("research_provider", "tavily"),
+            },
+        }
         return {
             "success": True,
+            "available": config_service.get_readiness_summary(user)["research_ready"],
             "status": status
         }
 
@@ -1242,30 +1330,24 @@ async def get_enhanced_research_status():
 
 
 @router.get("/research/enhanced/providers")
-async def get_available_research_providers():
+async def get_available_research_providers(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user_required),
+):
     """Get list of available research providers"""
     try:
-        enhanced_service = get_enhanced_research_service()
+        config_service = UserConfigService(db)
+        config = config_service.get_all_config(user)
         providers = {
-            "tavily": False,
-            "searxng": False,
-            "content_extraction": False
+            "tavily": bool(str(config.get("tavily_api_key") or "").strip()),
+            "searxng": bool(str(config.get("searxng_host") or "").strip()),
+            "content_extraction": bool(config.get("research_enable_content_extraction", True)),
         }
-
-        if enhanced_service:
-            available_providers = enhanced_service.get_available_providers()
-            for provider in available_providers:
-                if provider in providers:
-                    providers[provider] = True
-
-            # Check content extraction
-            from ...core.config import ai_config
-            providers["content_extraction"] = ai_config.research_enable_content_extraction
 
         return {
             "success": True,
             "providers": providers,
-            "enhanced_service_available": enhanced_service is not None and enhanced_service.is_available()
+            "enhanced_service_available": config_service.get_readiness_summary(user)["research_ready"],
         }
 
     except Exception as e:

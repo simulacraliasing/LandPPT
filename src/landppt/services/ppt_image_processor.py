@@ -14,12 +14,15 @@ import re
 
 from ..ai import get_role_provider
 from ..core.config import ai_config
+from ..auth.project_access import get_current_actor
+from ..database.database import SessionLocal
 
 from .models.slide_image_info import (
     SlideImageInfo, SlideImagesCollection, SlideImageRequirements,
     ImageRequirement, ImageSource, ImagePurpose
 )
 from .image.models import ImageSourceType
+from .user_config_service import UserConfigService, load_current_actor_value
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +44,7 @@ class PPTImageProcessor:
         if self.ai_provider:
             provider = self.ai_provider
             if "model" not in kwargs:
-                role_settings = ai_config.get_model_config_for_role("image_prompt", provider_override=self.provider_override)
+                role_settings = self._get_runtime_role_settings("image_prompt")
                 if role_settings.get("model"):
                     kwargs["model"] = role_settings["model"]
         else:
@@ -49,6 +52,18 @@ class PPTImageProcessor:
             if role_settings.get("model"):
                 kwargs.setdefault("model", role_settings["model"])
         return await provider.text_completion(prompt=prompt, **kwargs)
+
+    def _get_runtime_role_settings(self, role: str) -> Dict[str, Any]:
+        role_settings = load_current_actor_value(
+            lambda service, actor: service.get_model_config_for_role(
+                actor,
+                role,
+                provider_override=self.provider_override,
+            )
+        )
+        if role_settings is not None:
+            return role_settings
+        return ai_config.get_model_config_for_role(role, provider_override=self.provider_override)
 
     def _get_base_url(self) -> str:
         """获取基础URL，用于构建绝对图片链接"""
@@ -71,13 +86,24 @@ class PPTImageProcessor:
             enabled_sources.append(ImageSource.AI_GENERATED)
         return enabled_sources
 
+    def _get_current_image_settings(self) -> Dict[str, Any]:
+        actor = get_current_actor()
+        if actor is not None and getattr(actor, "id", None):
+            db = SessionLocal()
+            try:
+                return UserConfigService(db).get_config_by_category(actor, 'image_service')
+            finally:
+                db.close()
+
+        from .config_service import config_service
+        return config_service.get_config_by_category('image_service')
+
     async def process_slide_image(self, slide_data: Dict[str, Any], confirmed_requirements: Dict[str, Any],
                                  page_number: int, total_pages: int, template_html: str = "") -> Optional[SlideImagesCollection]:
         """处理幻灯片多图片生成/搜索/选择逻辑"""
         try:
             # 检查是否启用图片生成服务
-            from .config_service import config_service
-            image_config = config_service.get_config_by_category('image_service')
+            image_config = self._get_current_image_settings()
 
             enable_image_service = image_config.get('enable_image_service', False)
             if not enable_image_service:

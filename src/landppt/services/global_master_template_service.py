@@ -14,6 +14,7 @@ from ..ai.base import TextContent, ImageContent, MessageContentType
 from ..core.config import ai_config
 from ..database.service import DatabaseService
 from ..database.database import AsyncSessionLocal
+from .user_config_service import get_current_actor_all_config
 
 # Configure logger for this module
 logger = logging.getLogger(__name__)
@@ -35,20 +36,36 @@ class GlobalMasterTemplateService:
         """Get provider and settings for template generation role"""
         return get_role_provider("template", provider_override=self.provider_name)
 
+    def _get_runtime_generation_params(self) -> Dict[str, float]:
+        actor_config = get_current_actor_all_config() or {}
+        return {
+            "max_tokens": int(actor_config.get("max_tokens", ai_config.max_tokens)),
+            "temperature": float(actor_config.get("temperature", ai_config.temperature)),
+        }
+
     async def _text_completion(self, *, prompt: str, **kwargs):
         provider, settings = self._get_template_role_provider()
+        generation_params = self._get_runtime_generation_params()
+        kwargs.setdefault("max_tokens", generation_params["max_tokens"])
+        kwargs.setdefault("temperature", generation_params["temperature"])
         if settings.get("model"):
             kwargs.setdefault("model", settings["model"])
         return await provider.text_completion(prompt=prompt, **kwargs)
 
     async def _chat_completion(self, *, messages: List[AIMessage], **kwargs):
         provider, settings = self._get_template_role_provider()
+        generation_params = self._get_runtime_generation_params()
+        kwargs.setdefault("max_tokens", generation_params["max_tokens"])
+        kwargs.setdefault("temperature", generation_params["temperature"])
         if settings.get("model"):
             kwargs.setdefault("model", settings["model"])
         return await provider.chat_completion(messages=messages, **kwargs)
 
     async def _stream_text_completion(self, *, prompt: str, **kwargs):
         provider, settings = self._get_template_role_provider()
+        generation_params = self._get_runtime_generation_params()
+        kwargs.setdefault("max_tokens", generation_params["max_tokens"])
+        kwargs.setdefault("temperature", generation_params["temperature"])
         if settings.get("model"):
             kwargs.setdefault("model", settings["model"])
         if hasattr(provider, 'stream_text_completion'):
@@ -60,6 +77,9 @@ class GlobalMasterTemplateService:
 
     async def _stream_chat_completion(self, *, messages: List[AIMessage], **kwargs):
         provider, settings = self._get_template_role_provider()
+        generation_params = self._get_runtime_generation_params()
+        kwargs.setdefault("max_tokens", generation_params["max_tokens"])
+        kwargs.setdefault("temperature", generation_params["temperature"])
         if settings.get("model"):
             kwargs.setdefault("model", settings["model"])
         if hasattr(provider, 'stream_chat_completion'):
@@ -72,7 +92,6 @@ class GlobalMasterTemplateService:
     async def create_template(self, template_data: Dict[str, Any]) -> Dict[str, Any]:
         """Create a new global master template"""
         try:
-            template_settings = ai_config.get_model_config_for_role("template", provider_override=self.provider_name)
             # Validate required fields
             required_fields = ['template_name', 'html_template']
             for field in required_fields:
@@ -707,10 +726,8 @@ class GlobalMasterTemplateService:
                 if hasattr(provider, 'stream_chat_completion'):
                     # 使用流式聊天API
                     full_response = ""
-                    async for chunk in provider.stream_chat_completion(
+                    async for chunk in self._stream_chat_completion(
                         messages=messages,
-                        max_tokens=ai_config.max_tokens,
-                        temperature=0.7,
                         model=template_settings.get('model')
                     ):
                         full_response += chunk
@@ -722,8 +739,7 @@ class GlobalMasterTemplateService:
                     # 使用标准聊天API
                     response = await self._chat_completion(
                         messages=messages,
-                        max_tokens=ai_config.max_tokens,
-                        temperature=0.7
+                        model=template_settings.get('model')
                     )
                     full_response = response.content
 
@@ -736,10 +752,8 @@ class GlobalMasterTemplateService:
                 if hasattr(provider, 'stream_text_completion'):
                     # 使用流式API
                     full_response = ""
-                    async for chunk in provider.stream_text_completion(
+                    async for chunk in self._stream_text_completion(
                         prompt=ai_prompt,
-                        max_tokens=ai_config.max_tokens,
-                        temperature=0.7,
                         model=template_settings.get('model')
                     ):
                         full_response += chunk
@@ -749,10 +763,8 @@ class GlobalMasterTemplateService:
                         }
                 else:
                     # 使用标准文本完成API
-                    response = await provider.text_completion(
+                    response = await self._text_completion(
                         prompt=ai_prompt,
-                        max_tokens=ai_config.max_tokens,
-                        temperature=0.7,
                         model=template_settings.get('model')
                     )
                     full_response = response.content
@@ -826,10 +838,8 @@ class GlobalMasterTemplateService:
             if hasattr(provider, 'stream_text_completion'):
                 # 使用流式API
                 full_response = ""
-                async for chunk in provider.stream_text_completion(
+                async for chunk in self._stream_text_completion(
                     prompt=ai_prompt,
-                    max_tokens=ai_config.max_tokens,
-                    temperature=0.7,
                     model=template_settings.get('model')
                 ):
                     full_response += chunk
@@ -868,10 +878,8 @@ class GlobalMasterTemplateService:
                 await asyncio.sleep(1)
 
                 # 调用标准AI生成
-                response = await provider.text_completion(
+                response = await self._text_completion(
                     prompt=ai_prompt,
-                    max_tokens=ai_config.max_tokens,
-                    temperature=0.7,
                     model=template_settings.get('model')
                 )
 

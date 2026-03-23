@@ -22,8 +22,11 @@ from pathlib import Path
 from ..services.image.image_service import get_image_service
 from ..services.image.config.image_config import get_image_config
 from ..auth.middleware import get_current_user_required
+from ..database.database import get_db
 from ..database.models import User
+from ..services.user_config_service import UserConfigService
 from ..utils.thread_pool import run_blocking_io, to_thread
+from sqlalchemy.orm import Session
 
 logger = logging.getLogger(__name__)
 
@@ -52,34 +55,34 @@ class ImageSuggestionRequest(BaseModel):
 
 @router.get("/api/image/status")
 async def get_image_service_status(
+    db: Session = Depends(get_db),
     user: User = Depends(get_current_user_required)
 ):
     """获取图片服务状态"""
     try:
-        image_config = get_image_config()
-        config = image_config.get_config()
+        config = UserConfigService(db).get_all_config(user)
         
         # 检查可用的提供者
         available_providers = []
 
         # 检查DALL-E
-        if config.get('dalle', {}).get('api_key'):
+        if config.get('openai_api_key_image') or config.get('openai_image_api_key'):
             available_providers.append('dalle')
 
         # 检查Stable Diffusion
-        if config.get('stable_diffusion', {}).get('api_key'):
+        if config.get('stability_api_key'):
             available_providers.append('stable_diffusion')
 
         # 检查SiliconFlow
-        if config.get('siliconflow', {}).get('api_key'):
+        if config.get('siliconflow_api_key'):
             available_providers.append('siliconflow')
 
         # 检查Gemini图片生成
-        if config.get('gemini', {}).get('api_key'):
+        if config.get('gemini_image_api_key'):
             available_providers.append('gemini')
 
         # 检查OpenAI图片生成（自定义端点）
-        if config.get('openai_image', {}).get('api_key'):
+        if config.get('openai_image_api_key'):
             available_providers.append('openai_image')
 
         # 检查Pollinations（免费服务，总是可用）
@@ -87,10 +90,12 @@ async def get_image_service_status(
         
         # 检查搜索服务
         search_providers = []
-        if config.get('unsplash', {}).get('access_key'):
+        if config.get('unsplash_access_key'):
             search_providers.append('unsplash')
-        if config.get('pixabay', {}).get('api_key'):
+        if config.get('pixabay_api_key'):
             search_providers.append('pixabay')
+        if config.get('searxng_host'):
+            search_providers.append('searxng')
         
         # 检查缓存目录
         cache_dir = Path(config.get('cache', {}).get('base_dir', 'temp/images_cache'))
@@ -303,10 +308,12 @@ def _clear_cache_sync(cache_dir: Path) -> Dict[str, Any]:
 @router.post("/api/image/generate")
 async def generate_image(
     request: ImageGenerationRequest,
+    db: Session = Depends(get_db),
     user: User = Depends(get_current_user_required)
 ):
     """生成图片"""
     try:
+        UserConfigService(db).ensure_image_ready(user, mode="generate")
         image_service = get_image_service()
 
         # 创建图片生成请求对象
@@ -361,6 +368,8 @@ async def generate_image(
                 "error_code": result.error_code
             }
 
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         logger.error(f"Image generation failed: {e}")
         raise HTTPException(status_code=500, detail=f"Image generation failed: {str(e)}")
@@ -369,10 +378,12 @@ async def generate_image(
 @router.post("/api/image/suggest")
 async def suggest_images(
     request: ImageSuggestionRequest,
+    db: Session = Depends(get_db),
     user: User = Depends(get_current_user_required)
 ):
     """为幻灯片建议图片"""
     try:
+        UserConfigService(db).ensure_image_ready(user, mode="search")
         image_service = get_image_service()
 
         # 获取图片建议
@@ -389,6 +400,8 @@ async def suggest_images(
             "message": "图片建议生成成功"
         }
         
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         logger.error(f"Image suggestion failed: {e}")
         raise HTTPException(status_code=500, detail=f"Image suggestion failed: {str(e)}")

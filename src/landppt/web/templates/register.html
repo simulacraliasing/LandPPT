@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>注册 - LandPPT</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
+    <style>
+        body { font-family: Arial, sans-serif; background: #111; color: #111; margin: 0; }
+        .wrap { max-width: 460px; margin: 48px auto; background: #fff; padding: 32px; }
+        h1 { margin-top: 0; }
+        label { display: block; margin: 14px 0 6px; font-weight: 700; }
+        input { width: 100%; padding: 12px; box-sizing: border-box; }
+        .row { display: flex; gap: 12px; align-items: end; }
+        .row .grow { flex: 1; }
+        button { margin-top: 18px; padding: 12px 16px; background: #111; color: #fff; border: none; cursor: pointer; }
+        .secondary { background: #f2f2f2; color: #111; margin-top: 0; }
+        .error { background: #fee2e2; color: #991b1b; padding: 12px; margin: 12px 0; }
+        .success { background: #dcfce7; color: #166534; padding: 12px; margin: 12px 0; }
+        .hint { color: #666; font-size: 14px; margin-top: 6px; }
+        a { color: #111; }
+    </style>
+</head>
+<body>
+    <div class="wrap">
+        <h1>团队注册</h1>
+        <p>仅支持 <strong>@shanshui.org</strong> 邮箱注册。</p>
+
+        {% if error %}<div class="error">{{ error }}</div>{% endif %}
+        {% if success %}<div class="success">{{ success }}</div>{% endif %}
+
+        <form method="post" action="/auth/register">
+            <label for="username">用户名</label>
+            <input id="username" name="username" value="{{ username or '' }}" required>
+
+            <label for="email">邮箱</label>
+            <div class="row">
+                <div class="grow">
+                    <input id="email" name="email" type="email" value="{{ email or '' }}" required>
+                </div>
+                <button type="button" class="secondary" id="sendCodeBtn">发送验证码</button>
+            </div>
+            <div class="hint" id="sendCodeHint">验证码将发送到企业邮箱。</div>
+
+            <label for="verification_code">验证码</label>
+            <input id="verification_code" name="verification_code" required>
+
+            <label for="password">密码</label>
+            <input id="password" name="password" type="password" required>
+
+            <label for="confirm_password">确认密码</label>
+            <input id="confirm_password" name="confirm_password" type="password" required>
+
+            <button type="submit">注册并登录</button>
+        </form>
+
+        <p><a href="/auth/login">已有账号？返回登录</a></p>
+    </div>
+
+    <script>
+        document.getElementById('sendCodeBtn').addEventListener('click', async () => {
+            const hint = document.getElementById('sendCodeHint');
+            const email = document.getElementById('email').value.trim();
+            hint.textContent = '发送中...';
+            try {
+                const response = await fetch('/api/auth/register/send-code', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ email })
+                });
+                const payload = await response.json();
+                hint.textContent = response.ok ? (payload.message || '验证码已发送') : (payload.detail || '发送失败');
+            } catch (error) {
+                hint.textContent = '发送失败，请稍后重试';
+            }
+        });
+    </script>
+</body>
+</html>
