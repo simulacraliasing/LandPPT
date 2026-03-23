@@ -44,6 +44,16 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 templates = Jinja2Templates(directory="src/landppt/web/templates")
 
+
+async def _get_accessible_project_or_403(project_id: str, user: User) -> PPTProject:
+    project = await ppt_service.project_manager.get_project(project_id, actor=user)
+    if project:
+        return project
+
+    if await ppt_service.project_manager.project_exists(project_id):
+        raise HTTPException(status_code=403, detail="您无权访问该项目")
+    raise HTTPException(status_code=404, detail="Project not found")
+
 # Add custom filters
 def timestamp_to_datetime(timestamp):
     """Convert timestamp to readable datetime string"""
@@ -1488,10 +1498,7 @@ async def start_project_workflow(
 ):
     """Start the AI workflow for a project (only if requirements are confirmed)"""
     try:
-        # Get project
-        project = await ppt_service.project_manager.get_project(project_id)
-        if not project:
-            raise HTTPException(status_code=404, detail="Project not found")
+        project = await _get_accessible_project_or_403(project_id, user)
 
         # Check if requirements are confirmed
         if not project.confirmed_requirements:
@@ -1526,6 +1533,8 @@ async def start_project_workflow(
 
         return {"status": "success", "message": "Workflow started"}
 
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -1537,10 +1546,7 @@ async def project_requirements_page(
 ):
     """Show project requirements confirmation page"""
     try:
-        # Get project
-        project = await ppt_service.project_manager.get_project(project_id)
-        if not project:
-            raise HTTPException(status_code=404, detail="Project not found")
+        project = await _get_accessible_project_or_403(project_id, user)
 
         # 提供默认的展示类型选项，不再调用AI生成建议
         default_type_options = [
@@ -1562,6 +1568,11 @@ async def project_requirements_page(
             }
         })
 
+    except HTTPException as exc:
+        return templates.TemplateResponse("error.html", {
+            "request": request,
+            "error": exc.detail,
+        }, status_code=exc.status_code)
     except Exception as e:
         return templates.TemplateResponse("error.html", {
             "request": request,
@@ -1577,9 +1588,7 @@ async def stream_outline_generation(
 ):
     """Stream outline generation for a project"""
     try:
-        project = await ppt_service.project_manager.get_project(project_id)
-        if not project:
-            raise HTTPException(status_code=404, detail="Project not found")
+        await _get_accessible_project_or_403(project_id, user)
 
         async def generate():
             try:
@@ -1592,6 +1601,8 @@ async def stream_outline_generation(
 
         return StreamingResponse(generate(), media_type="text/plain")
 
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -1602,9 +1613,7 @@ async def generate_outline(
 ):
     """Generate outline for a project (non-streaming)"""
     try:
-        project = await ppt_service.project_manager.get_project(project_id)
-        if not project:
-            raise HTTPException(status_code=404, detail="Project not found")
+        project = await _get_accessible_project_or_403(project_id, user)
 
         # Check if project has confirmed requirements
         if not project.confirmed_requirements:
@@ -1661,6 +1670,8 @@ async def generate_outline(
             "message": "Outline generated successfully"
         }
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error generating outline: {e}")
         return {
@@ -1685,9 +1696,7 @@ async def regenerate_outline(
         
         custom_requirements = (request_data.get('custom_requirements') or '').strip()
         
-        project = await ppt_service.project_manager.get_project(project_id)
-        if not project:
-            raise HTTPException(status_code=404, detail="Project not found")
+        project = await _get_accessible_project_or_403(project_id, user)
 
         # Check if project has confirmed requirements
         if not project.confirmed_requirements:
@@ -1803,6 +1812,8 @@ async def regenerate_outline(
                 "message": "Outline regenerated successfully"
             }
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error regenerating outline: {e}")
         return {
@@ -1817,9 +1828,7 @@ async def generate_file_outline(
 ):
     """Generate outline from uploaded file (non-streaming)"""
     try:
-        project = await ppt_service.project_manager.get_project(project_id)
-        if not project:
-            raise HTTPException(status_code=404, detail="Project not found")
+        project = await _get_accessible_project_or_403(project_id, user)
 
         # Check if project has file-generated outline
         file_generated_outline = None
@@ -1850,7 +1859,7 @@ async def generate_file_outline(
                 await asyncio.sleep(wait_interval)
 
                 # Refresh project data
-                project = await ppt_service.project_manager.get_project(project_id)
+                project = await ppt_service.project_manager.get_project(project_id, actor=user)
                 if project.confirmed_requirements and project.confirmed_requirements.get('file_generated_outline'):
                     file_generated_outline = project.confirmed_requirements['file_generated_outline']
                     logger.info(f"Project {project_id} file outline found after waiting {i+1} seconds")
@@ -1977,6 +1986,8 @@ async def generate_file_outline(
                     "error": "No file outline found. Please ensure you uploaded a file during requirements confirmation."
                 }
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error generating file outline: {e}")
         return {
@@ -1992,6 +2003,7 @@ async def update_project_outline(
 ):
     """Update project outline content"""
     try:
+        await _get_accessible_project_or_403(project_id, user)
         data = await request.json()
         outline_content = data.get('outline_content', '')
 
@@ -2001,6 +2013,8 @@ async def update_project_outline(
         else:
             raise HTTPException(status_code=500, detail="Failed to update outline")
 
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -2011,12 +2025,15 @@ async def confirm_project_outline(
 ):
     """Confirm project outline and enable PPT generation"""
     try:
+        await _get_accessible_project_or_403(project_id, user)
         success = await ppt_service.confirm_project_outline(project_id)
         if success:
             return {"status": "success", "message": "Outline confirmed"}
         else:
             raise HTTPException(status_code=500, detail="Failed to confirm outline")
 
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -2029,12 +2046,7 @@ async def web_project_todo_editor(
 ):
     """Project TODO board with editor"""
     try:
-        project = await ppt_service.project_manager.get_project(project_id)
-        if not project:
-            return templates.TemplateResponse("error.html", {
-                "request": request,
-                "error": "Project not found"
-            })
+        project = await _get_accessible_project_or_403(project_id, user)
 
         return templates.TemplateResponse("todo_board_with_editor.html", {
             "request": request,
@@ -2043,6 +2055,11 @@ async def web_project_todo_editor(
             "auto_start": auto_start
         })
 
+    except HTTPException as exc:
+        return templates.TemplateResponse("error.html", {
+            "request": request,
+            "error": exc.detail,
+        }, status_code=exc.status_code)
     except Exception as e:
         return templates.TemplateResponse("error.html", {
             "request": request,
@@ -2306,9 +2323,7 @@ async def edit_project_ppt(
 ):
     """Edit PPT slides with advanced editor"""
     try:
-        project = await ppt_service.project_manager.get_project(project_id)
-        if not project:
-            raise HTTPException(status_code=404, detail="Project not found")
+        project = await _get_accessible_project_or_403(project_id, user)
 
         # 允许编辑器在PPT生成过程中显示，提供更好的用户体验
         # 如果没有slides_data，创建一个空的结构供编辑器使用
@@ -2321,6 +2336,11 @@ async def edit_project_ppt(
             "enable_auto_layout_repair": ai_config.enable_auto_layout_repair
         })
 
+    except HTTPException as exc:
+        return templates.TemplateResponse("error.html", {
+            "request": request,
+            "error": exc.detail,
+        }, status_code=exc.status_code)
     except Exception as e:
         return templates.TemplateResponse("error.html", {
             "request": request,
@@ -2338,9 +2358,7 @@ async def update_project_html(
         data = await request.json()
         slides_html = data.get('slides_html', '')
 
-        project = await ppt_service.project_manager.get_project(project_id)
-        if not project:
-            raise HTTPException(status_code=404, detail="Project not found")
+        project = await _get_accessible_project_or_403(project_id, user)
 
         # Update project HTML
         project.slides_html = slides_html
@@ -2391,6 +2409,8 @@ async def update_project_html(
 
         return {"status": "success", "message": "HTML updated successfully and slides marked as user-edited"}
 
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -2437,10 +2457,7 @@ async def update_project_slides(
 
         logger.info(f"📊 接收到 {len(slides_data)} 页幻灯片数据")
 
-        project = await ppt_service.project_manager.get_project(project_id)
-        if not project:
-            logger.error(f"❌ 项目 {project_id} 不存在")
-            raise HTTPException(status_code=404, detail="Project not found")
+        project = await _get_accessible_project_or_403(project_id, user)
 
         logger.info(f"📝 更新项目幻灯片数据...")
 
@@ -2511,6 +2528,8 @@ async def update_project_slides(
                 "database_saved": False
             }
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"❌ 更新项目幻灯片数据时发生错误: {e}")
         import traceback
