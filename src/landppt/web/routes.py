@@ -1352,13 +1352,7 @@ async def disable_share_link(
         from ..services.share_service import ShareService
         share_service = ShareService(db)
 
-        # Verify project exists
-        from ..services.db_project_manager import DatabaseProjectManager
-        db_manager = DatabaseProjectManager()
-        project = await db_manager.get_project(project_id)
-
-        if not project:
-            raise HTTPException(status_code=404, detail="项目未找到")
+        await _get_accessible_project_or_403(project_id, user)
 
         # Disable sharing
         success = share_service.disable_sharing(project_id)
@@ -1389,13 +1383,7 @@ async def get_share_info(
         from ..services.share_service import ShareService
         share_service = ShareService(db)
 
-        # Verify project exists
-        from ..services.db_project_manager import DatabaseProjectManager
-        db_manager = DatabaseProjectManager()
-        project = await db_manager.get_project(project_id)
-
-        if not project:
-            raise HTTPException(status_code=404, detail="项目未找到")
+        await _get_accessible_project_or_403(project_id, user)
 
         # Get share info
         share_info = share_service.get_share_info(project_id)
@@ -4432,12 +4420,7 @@ async def generate_speech_script(
         task_id = str(uuid.uuid4())
 
         # Get project
-        project = await ppt_service.project_manager.get_project(project_id)
-        if not project:
-            return {
-                "success": False,
-                "error": "Project not found"
-            }
+        project = await _get_accessible_project_or_403(project_id, user)
 
         # Check if slides data exists
         if not project.slides_data or len(project.slides_data) == 0:
@@ -4565,6 +4548,8 @@ async def generate_speech_script(
             "message": "演讲稿生成已开始，请查看进度"
         }
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Speech script generation failed: {e}")
         return {
@@ -4581,12 +4566,7 @@ async def export_speech_script(
     """Export speech scripts to document format"""
     try:
         # Get project for title
-        project = await ppt_service.project_manager.get_project(project_id)
-        if not project:
-            return {
-                "success": False,
-                "error": "Project not found"
-            }
+        project = await _get_accessible_project_or_403(project_id, user)
 
         # Import exporter
         from ..services.speech_script_exporter import get_speech_script_exporter
@@ -4698,6 +4678,8 @@ async def export_speech_script(
                 "error": "Unsupported export format"
             }
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Speech script export failed: {e}")
         return {
@@ -4716,12 +4698,7 @@ async def get_current_speech_scripts(
         from ..services.speech_script_repository import SpeechScriptRepository
 
         # 检查项目是否存在
-        project = await ppt_service.project_manager.get_project(project_id)
-        if not project:
-            return {
-                "success": False,
-                "error": "Project not found"
-            }
+        await _get_accessible_project_or_403(project_id, user)
 
         repo = SpeechScriptRepository()
 
@@ -4762,6 +4739,8 @@ async def get_current_speech_scripts(
             "scripts": scripts_data
         }
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Get current speech scripts failed: {e}")
         return {
@@ -4782,12 +4761,7 @@ async def delete_speech_script_by_slide(
         from ..services.speech_script_repository import SpeechScriptRepository
 
         # 检查项目是否存在
-        project = await ppt_service.project_manager.get_project(project_id)
-        if not project:
-            return {
-                "success": False,
-                "error": "Project not found"
-            }
+        await _get_accessible_project_or_403(project_id, user)
 
         repo = SpeechScriptRepository()
 
@@ -4806,6 +4780,8 @@ async def delete_speech_script_by_slide(
             "message": f"第{slide_index + 1}页演讲稿已删除" if success else "删除演讲稿失败"
         }
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Delete speech script failed: {e}")
         return {
@@ -4826,12 +4802,7 @@ async def get_speech_script_result(
         from ..services.speech_script_repository import SpeechScriptRepository
 
         # 检查项目是否存在
-        project = await ppt_service.project_manager.get_project(project_id)
-        if not project:
-            return {
-                "success": False,
-                "error": "Project not found"
-            }
+        await _get_accessible_project_or_403(project_id, user)
 
         # 获取进度信息
         progress_info = progress_tracker.get_progress(task_id)
@@ -4911,6 +4882,8 @@ async def get_speech_script_result(
             }
         }
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Get speech script result failed: {e}")
         return {
@@ -4930,12 +4903,7 @@ async def get_speech_script_progress(
         from ..services.progress_tracker import progress_tracker
 
         # 检查项目是否存在
-        project = await ppt_service.project_manager.get_project(project_id)
-        if not project:
-            return {
-                "success": False,
-                "error": "Project not found"
-            }
+        await _get_accessible_project_or_403(project_id, user)
 
         # 获取进度信息
         progress_info = progress_tracker.get_progress(task_id)
@@ -4958,6 +4926,8 @@ async def get_speech_script_progress(
             "progress": progress_info.to_dict()
         }
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Get speech script progress failed: {e}")
         return {
@@ -4978,12 +4948,7 @@ async def update_speech_script_content(
         from ..services.speech_script_repository import SpeechScriptRepository
 
         # 检查项目是否存在
-        project = await ppt_service.project_manager.get_project(project_id)
-        if not project:
-            return {
-                "success": False,
-                "error": "Project not found"
-            }
+        await _get_accessible_project_or_403(project_id, user)
 
         # 获取请求数据
         script_content = request.get('script_content', '').strip()
@@ -5034,6 +4999,8 @@ async def update_speech_script_content(
             }
         }
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Update speech script content failed: {e}")
         return {
@@ -5087,9 +5054,7 @@ async def get_project_free_template(
 ):
     """Get project's free-template status and current generated template (if any)."""
     try:
-        project = await ppt_service.project_manager.get_project(project_id)
-        if not project:
-            raise HTTPException(status_code=404, detail="Project not found")
+        project = await _get_accessible_project_or_403(project_id, user)
 
         metadata = project.project_metadata or {}
         if metadata.get("template_mode") != "free":
@@ -5146,9 +5111,7 @@ async def generate_project_free_template(
 
         force = bool(payload.get("force", False))
 
-        project = await ppt_service.project_manager.get_project(project_id)
-        if not project:
-            raise HTTPException(status_code=404, detail="Project not found")
+        project = await _get_accessible_project_or_403(project_id, user)
 
         metadata = project.project_metadata or {}
         if metadata.get("template_mode") != "free":
@@ -5170,7 +5133,7 @@ async def generate_project_free_template(
             raise HTTPException(status_code=500, detail="Failed to generate free template")
 
         # Mark status ready (generation is synchronous here)
-        project = await ppt_service.project_manager.get_project(project_id)
+        project = await ppt_service.project_manager.get_project(project_id, actor=user)
         if project and project.project_metadata:
             metadata = project.project_metadata
             metadata["free_template_status"] = "ready"
@@ -5201,9 +5164,7 @@ async def confirm_project_free_template(
         requested_description = (data.get("description") or "").strip()
         requested_tags = data.get("tags") or []
 
-        project = await ppt_service.project_manager.get_project(project_id)
-        if not project:
-            raise HTTPException(status_code=404, detail="Project not found")
+        project = await _get_accessible_project_or_403(project_id, user)
 
         metadata = project.project_metadata or {}
         if metadata.get("template_mode") != "free":
@@ -5277,9 +5238,7 @@ async def adjust_project_free_template(
         if not adjustment_request:
             raise HTTPException(status_code=400, detail="Adjustment request is required")
         
-        project = await ppt_service.project_manager.get_project(project_id)
-        if not project:
-            raise HTTPException(status_code=404, detail="Project not found")
+        project = await _get_accessible_project_or_403(project_id, user)
         
         metadata = project.project_metadata or {}
         if metadata.get("template_mode") != "free":
@@ -5341,9 +5300,7 @@ async def generate_project_free_template(
 
         force = bool(payload.get("force", False))
 
-        project = await ppt_service.project_manager.get_project(project_id)
-        if not project:
-            raise HTTPException(status_code=404, detail="Project not found")
+        project = await _get_accessible_project_or_403(project_id, user)
 
         metadata = project.project_metadata or {}
         if metadata.get("template_mode") != "free":
@@ -5365,7 +5322,7 @@ async def generate_project_free_template(
             raise HTTPException(status_code=500, detail="Failed to generate free template")
 
         # Mark status ready (generation is synchronous here)
-        project = await ppt_service.project_manager.get_project(project_id)
+        project = await ppt_service.project_manager.get_project(project_id, actor=user)
         if project and project.project_metadata:
             metadata = project.project_metadata
             metadata["free_template_status"] = "ready"
@@ -5396,9 +5353,7 @@ async def confirm_project_free_template(
         requested_description = (data.get("description") or "").strip()
         requested_tags = data.get("tags") or []
 
-        project = await ppt_service.project_manager.get_project(project_id)
-        if not project:
-            raise HTTPException(status_code=404, detail="Project not found")
+        project = await _get_accessible_project_or_403(project_id, user)
 
         metadata = project.project_metadata or {}
         if metadata.get("template_mode") != "free":
@@ -5472,9 +5427,7 @@ async def adjust_project_free_template(
         if not adjustment_request:
             raise HTTPException(status_code=400, detail="Adjustment request is required")
         
-        project = await ppt_service.project_manager.get_project(project_id)
-        if not project:
-            raise HTTPException(status_code=404, detail="Project not found")
+        project = await _get_accessible_project_or_403(project_id, user)
         
         metadata = project.project_metadata or {}
         if metadata.get("template_mode") != "free":
@@ -5560,10 +5513,7 @@ async def save_single_slide_content(
         db_manager = DatabaseProjectManager()
         
         # 获取项目基本信息确认项目存在
-        project = await ppt_service.project_manager.get_project(project_id)
-        if not project:
-            logger.error(f"❌ 项目 {project_id} 不存在")
-            raise HTTPException(status_code=404, detail="Project not found")
+        await _get_accessible_project_or_403(project_id, user)
 
         # 获取当前幻灯片数据（如果存在）
         existing_slide = await db_manager.get_single_slide(project_id, slide_index)
@@ -5645,30 +5595,30 @@ async def save_single_slide_content(
         }
 
 @router.get("/api/projects/{project_id}/slides/stream")
-async def stream_slides_generation(project_id: str):
+async def stream_slides_generation(
+    project_id: str,
+    user: User = Depends(get_current_user_required)
+):
     """Stream slides generation process"""
     try:
+        project = await _get_accessible_project_or_403(project_id, user)
+
         # Guard: free-template must be confirmed before starting generation
-        try:
-            project = await ppt_service.project_manager.get_project(project_id)
-            if project and project.project_metadata:
-                metadata = project.project_metadata or {}
-                if metadata.get("template_mode") == "free" and not metadata.get("free_template_confirmed"):
-                    async def blocked_stream():
-                        yield f"data: {json.dumps({'type': 'error', 'message': '自由模板尚未确认，请先在预览中确认/保存模板后再开始生成PPT。'})}\n\n"
-                    return StreamingResponse(
-                        blocked_stream(),
-                        media_type="text/event-stream",
-                        headers={
-                            "Cache-Control": "no-cache",
-                            "Connection": "keep-alive",
-                            "Access-Control-Allow-Origin": "*",
-                            "Access-Control-Allow-Headers": "Cache-Control"
-                        }
-                    )
-        except Exception:
-            # If guard fails, do not block generation
-            pass
+        if project.project_metadata:
+            metadata = project.project_metadata or {}
+            if metadata.get("template_mode") == "free" and not metadata.get("free_template_confirmed"):
+                async def blocked_stream():
+                    yield f"data: {json.dumps({'type': 'error', 'message': '自由模板尚未确认，请先在预览中确认/保存模板后再开始生成PPT。'})}\n\n"
+                return StreamingResponse(
+                    blocked_stream(),
+                    media_type="text/event-stream",
+                    headers={
+                        "Cache-Control": "no-cache",
+                        "Connection": "keep-alive",
+                        "Access-Control-Allow-Origin": "*",
+                        "Access-Control-Allow-Headers": "Cache-Control"
+                    }
+                )
 
         async def generate_slides_stream():
             async for chunk in ppt_service.generate_slides_streaming(project_id):
@@ -5685,6 +5635,8 @@ async def stream_slides_generation(project_id: str):
             }
         )
 
+    except HTTPException:
+        raise
     except Exception as e:
         return {"error": str(e)}
 
@@ -5706,10 +5658,7 @@ async def cleanup_excess_slides(
             logger.error("❌ 无效的幻灯片数量")
             raise HTTPException(status_code=400, detail="Invalid slide count")
 
-        project = await ppt_service.project_manager.get_project(project_id)
-        if not project:
-            logger.error(f"❌ 项目 {project_id} 不存在")
-            raise HTTPException(status_code=404, detail="Project not found")
+        await _get_accessible_project_or_403(project_id, user)
 
         # 清理数据库中多余的幻灯片
         from ..services.db_project_manager import DatabaseProjectManager
@@ -5748,10 +5697,7 @@ async def batch_save_slides(
             logger.error("❌ 幻灯片数据为空")
             raise HTTPException(status_code=400, detail="Slides data is required")
 
-        project = await ppt_service.project_manager.get_project(project_id)
-        if not project:
-            logger.error(f"❌ 项目 {project_id} 不存在")
-            raise HTTPException(status_code=404, detail="Project not found")
+        project = await _get_accessible_project_or_403(project_id, user)
 
         # 更新项目内存中的数据
         project.slides_data = slides_data
@@ -5797,12 +5743,14 @@ async def batch_save_slides(
 
 
 @router.get("/api/projects/{project_id}/export/pdf")
-async def export_project_pdf(project_id: str, individual: bool = False):
+async def export_project_pdf(
+    project_id: str,
+    individual: bool = False,
+    user: User = Depends(get_current_user_required)
+):
     """Export project as PDF using Pyppeteer"""
     try:
-        project = await ppt_service.project_manager.get_project(project_id)
-        if not project:
-            raise HTTPException(status_code=404, detail="Project not found")
+        project = await _get_accessible_project_or_403(project_id, user)
 
         # Check if we have slides data
         if not project.slides_data or len(project.slides_data) == 0:
@@ -5887,9 +5835,7 @@ async def set_slide_user_edited_status(
             raise HTTPException(status_code=400, detail="is_user_edited must be a boolean")
 
         # Ensure project exists
-        project = await ppt_service.project_manager.get_project(project_id)
-        if not project:
-            raise HTTPException(status_code=404, detail="Project not found")
+        await _get_accessible_project_or_403(project_id, user)
 
         if slide_index < 0:
             raise HTTPException(status_code=400, detail=f"Slide index cannot be negative: {slide_index}")
@@ -5922,17 +5868,21 @@ async def set_slide_user_edited_status(
         raise HTTPException(status_code=500, detail=str(e))
 
 @router.get("/api/projects/{project_id}/export/pdf/individual")
-async def export_project_pdf_individual(project_id: str):
+async def export_project_pdf_individual(
+    project_id: str,
+    user: User = Depends(get_current_user_required)
+):
     """Export project as individual PDF files for each slide"""
-    return await export_project_pdf(project_id, individual=True)
+    return await export_project_pdf(project_id, individual=True, user=user)
 
 @router.get("/api/projects/{project_id}/export/pptx")
-async def export_project_pptx(project_id: str):
+async def export_project_pptx(
+    project_id: str,
+    user: User = Depends(get_current_user_required)
+):
     """Export project as PPTX by first generating PDF then converting to PowerPoint"""
     try:
-        project = await ppt_service.project_manager.get_project(project_id)
-        if not project:
-            raise HTTPException(status_code=404, detail="Project not found")
+        project = await _get_accessible_project_or_403(project_id, user)
 
         # Check if we have slides data
         if not project.slides_data or len(project.slides_data) == 0:
@@ -6063,16 +6013,18 @@ async def export_project_pptx(project_id: str):
 
 
 @router.post("/api/projects/{project_id}/export/pptx-images")
-async def export_project_pptx_from_images(project_id: str, request: ImagePPTXExportRequest):
+async def export_project_pptx_from_images(
+    project_id: str,
+    request: ImagePPTXExportRequest,
+    user: User = Depends(get_current_user_required)
+):
     """Export project as PPTX using high-quality Playwright screenshots"""
     try:
         from io import BytesIO
         from pptx import Presentation
         from pptx.util import Inches
 
-        project = await ppt_service.project_manager.get_project(project_id)
-        if not project:
-            raise HTTPException(status_code=404, detail="Project not found")
+        project = await _get_accessible_project_or_403(project_id, user)
 
         # 验证是否有幻灯片数据
         slides = getattr(request, 'slides', None)
@@ -6320,12 +6272,13 @@ async def download_task_result(task_id: str):
 
 
 @router.get("/api/projects/{project_id}/export/html")
-async def export_project_html(project_id: str):
+async def export_project_html(
+    project_id: str,
+    user: User = Depends(get_current_user_required)
+):
     """Export project as HTML ZIP package with slideshow index"""
     try:
-        project = await ppt_service.project_manager.get_project(project_id)
-        if not project:
-            raise HTTPException(status_code=404, detail="Project not found")
+        project = await _get_accessible_project_or_403(project_id, user)
 
         # Check if we have slides data
         if not project.slides_data or len(project.slides_data) == 0:
@@ -6347,6 +6300,8 @@ async def export_project_html(project_id: str):
             }
         )
 
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -7756,15 +7711,19 @@ async def template_selection_page(
     """Template selection page for PPT generation"""
     try:
         # Get project info
-        project = await ppt_service.project_manager.get_project(project_id)
-        if not project:
-            raise HTTPException(status_code=404, detail="Project not found")
+        project = await _get_accessible_project_or_403(project_id, user)
 
         return templates.TemplateResponse("template_selection.html", {
             "request": request,
             "project_id": project_id,
             "project_topic": project.topic
         })
+    except HTTPException as exc:
+        logger.error(f"Error loading template selection page: {exc}")
+        return templates.TemplateResponse("error.html", {
+            "request": request,
+            "error": exc.detail
+        }, status_code=exc.status_code)
     except Exception as e:
         logger.error(f"Error loading template selection page: {e}")
         return templates.TemplateResponse("error.html", {

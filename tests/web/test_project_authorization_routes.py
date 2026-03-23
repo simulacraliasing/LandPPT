@@ -1,3 +1,9 @@
+import time
+
+from landppt.database.models import SpeechScript
+from landppt.services.progress_tracker import progress_tracker
+
+
 def test_foreign_user_cannot_open_project_detail(
     client,
     make_user,
@@ -447,6 +453,583 @@ def test_foreign_user_cannot_auto_repair_layout(
             "html_content": "<div>secret</div>",
             "slide_data": {"title": "Slide 1", "page_number": 1},
         },
+    )
+
+    assert response.status_code == 403
+
+
+def test_foreign_user_cannot_open_template_selection_page(
+    client,
+    make_user,
+    make_project,
+    auth_cookie_for,
+):
+    owner = make_user("owner-template-selection")
+    stranger = make_user("stranger-template-selection")
+    project = make_project(owner, project_id="template-selection-project", title="Template Selection Project")
+
+    response = client.get(
+        f"/projects/{project.project_id}/template-selection",
+        cookies=auth_cookie_for(stranger),
+    )
+
+    assert response.status_code == 403
+
+
+def test_foreign_user_cannot_generate_speech_script(
+    client,
+    db_session,
+    make_user,
+    make_project,
+    auth_cookie_for,
+):
+    owner = make_user("owner-speech-generate")
+    stranger = make_user("stranger-speech-generate")
+    project = make_project(owner, project_id="speech-generate-project", title="Speech Generate Project")
+    project.slides_data = [{"page_number": 1, "title": "Slide 1", "html_content": "<div>secret</div>"}]
+    db_session.add(project)
+    db_session.commit()
+
+    response = client.post(
+        f"/api/projects/{project.project_id}/speech-script/generate",
+        cookies=auth_cookie_for(stranger),
+        json={
+            "generation_type": "single",
+            "slide_indices": [0],
+            "customization": {},
+        },
+    )
+
+    assert response.status_code == 403
+
+
+def test_foreign_user_cannot_export_speech_script(
+    client,
+    make_user,
+    make_project,
+    auth_cookie_for,
+):
+    owner = make_user("owner-speech-export")
+    stranger = make_user("stranger-speech-export")
+    project = make_project(owner, project_id="speech-export-project", title="Speech Export Project")
+
+    response = client.post(
+        f"/api/projects/{project.project_id}/speech-script/export",
+        cookies=auth_cookie_for(stranger),
+        json={
+            "export_format": "markdown",
+            "scripts_data": [
+                {
+                    "slide_index": 0,
+                    "slide_title": "Slide 1",
+                    "script_content": "secret script",
+                }
+            ],
+            "include_metadata": True,
+        },
+    )
+
+    assert response.status_code == 403
+
+
+def test_foreign_user_cannot_list_speech_scripts(
+    client,
+    db_session,
+    make_user,
+    make_project,
+    auth_cookie_for,
+):
+    owner = make_user("owner-speech-list")
+    stranger = make_user("stranger-speech-list")
+    project = make_project(owner, project_id="speech-list-project", title="Speech List Project")
+    db_session.add(
+        SpeechScript(
+            project_id=project.project_id,
+            slide_index=0,
+            slide_title="Slide 1",
+            script_content="secret script",
+            estimated_duration="1分钟",
+            speaker_notes=None,
+            generation_type="single",
+            tone="conversational",
+            target_audience="general_public",
+            custom_audience=None,
+            language_complexity="moderate",
+            speaking_pace="normal",
+            custom_style_prompt=None,
+            include_transitions=True,
+            include_timing_notes=False,
+            created_at=time.time(),
+            updated_at=time.time(),
+        )
+    )
+    db_session.commit()
+
+    response = client.get(
+        f"/api/projects/{project.project_id}/speech-scripts",
+        cookies=auth_cookie_for(stranger),
+    )
+
+    assert response.status_code == 403
+
+
+def test_foreign_user_cannot_delete_speech_script(
+    client,
+    db_session,
+    make_user,
+    make_project,
+    auth_cookie_for,
+):
+    owner = make_user("owner-speech-delete")
+    stranger = make_user("stranger-speech-delete")
+    project = make_project(owner, project_id="speech-delete-project", title="Speech Delete Project")
+    db_session.add(
+        SpeechScript(
+            project_id=project.project_id,
+            slide_index=0,
+            slide_title="Slide 1",
+            script_content="secret script",
+            estimated_duration="1分钟",
+            speaker_notes=None,
+            generation_type="single",
+            tone="conversational",
+            target_audience="general_public",
+            custom_audience=None,
+            language_complexity="moderate",
+            speaking_pace="normal",
+            custom_style_prompt=None,
+            include_transitions=True,
+            include_timing_notes=False,
+            created_at=time.time(),
+            updated_at=time.time(),
+        )
+    )
+    db_session.commit()
+
+    response = client.delete(
+        f"/api/projects/{project.project_id}/speech-scripts/slide/0",
+        cookies=auth_cookie_for(stranger),
+    )
+
+    assert response.status_code == 403
+
+
+def test_foreign_user_cannot_fetch_speech_script_result(
+    client,
+    make_user,
+    make_project,
+    auth_cookie_for,
+):
+    owner = make_user("owner-speech-result")
+    stranger = make_user("stranger-speech-result")
+    project = make_project(owner, project_id="speech-result-project", title="Speech Result Project")
+    task_id = "speech-result-task"
+    progress_tracker.create_task(task_id, project.project_id, total_slides=1)
+
+    response = client.get(
+        f"/api/projects/{project.project_id}/speech-scripts/result/{task_id}",
+        cookies=auth_cookie_for(stranger),
+    )
+    progress_tracker.remove_task(task_id)
+
+    assert response.status_code == 403
+
+
+def test_foreign_user_cannot_fetch_speech_script_progress(
+    client,
+    make_user,
+    make_project,
+    auth_cookie_for,
+):
+    owner = make_user("owner-speech-progress")
+    stranger = make_user("stranger-speech-progress")
+    project = make_project(owner, project_id="speech-progress-project", title="Speech Progress Project")
+    task_id = "speech-progress-task"
+    progress_tracker.create_task(task_id, project.project_id, total_slides=1)
+
+    response = client.get(
+        f"/api/projects/{project.project_id}/speech-scripts/progress/{task_id}",
+        cookies=auth_cookie_for(stranger),
+    )
+    progress_tracker.remove_task(task_id)
+
+    assert response.status_code == 403
+
+
+def test_foreign_user_cannot_update_speech_script(
+    client,
+    db_session,
+    make_user,
+    make_project,
+    auth_cookie_for,
+):
+    owner = make_user("owner-speech-update")
+    stranger = make_user("stranger-speech-update")
+    project = make_project(owner, project_id="speech-update-project", title="Speech Update Project")
+    db_session.add(
+        SpeechScript(
+            project_id=project.project_id,
+            slide_index=0,
+            slide_title="Slide 1",
+            script_content="secret script",
+            estimated_duration="1分钟",
+            speaker_notes=None,
+            generation_type="single",
+            tone="conversational",
+            target_audience="general_public",
+            custom_audience=None,
+            language_complexity="moderate",
+            speaking_pace="normal",
+            custom_style_prompt=None,
+            include_transitions=True,
+            include_timing_notes=False,
+            created_at=time.time(),
+            updated_at=time.time(),
+        )
+    )
+    db_session.commit()
+
+    response = client.put(
+        f"/api/projects/{project.project_id}/speech-scripts/slide/0",
+        cookies=auth_cookie_for(stranger),
+        json={
+            "script_content": "tampered script",
+            "slide_title": "Slide 1",
+            "estimated_duration": "2分钟",
+        },
+    )
+
+    assert response.status_code == 403
+
+
+def test_foreign_user_cannot_get_free_template(
+    client,
+    db_session,
+    make_user,
+    make_project,
+    auth_cookie_for,
+):
+    owner = make_user("owner-free-template")
+    stranger = make_user("stranger-free-template")
+    project = make_project(owner, project_id="free-template-project", title="Free Template Project")
+    project.project_metadata = {
+        "template_mode": "free",
+        "free_template_html": "<section>secret template</section>",
+        "free_template_name": "Secret Template",
+        "free_template_status": "ready",
+        "free_template_confirmed": True,
+    }
+    db_session.add(project)
+    db_session.commit()
+
+    response = client.get(
+        f"/api/projects/{project.project_id}/free-template",
+        cookies=auth_cookie_for(stranger),
+    )
+
+    assert response.status_code == 403
+
+
+def test_foreign_user_cannot_confirm_free_template(
+    client,
+    db_session,
+    make_user,
+    make_project,
+    auth_cookie_for,
+):
+    owner = make_user("owner-free-template-confirm")
+    stranger = make_user("stranger-free-template-confirm")
+    project = make_project(owner, project_id="free-template-confirm-project", title="Free Template Confirm Project")
+    project.project_metadata = {
+        "template_mode": "free",
+        "free_template_html": "<section>secret template</section>",
+        "free_template_name": "Secret Template",
+        "free_template_status": "ready",
+        "free_template_confirmed": False,
+    }
+    db_session.add(project)
+    db_session.commit()
+
+    response = client.post(
+        f"/api/projects/{project.project_id}/free-template/confirm",
+        cookies=auth_cookie_for(stranger),
+        json={"save_to_library": False},
+    )
+
+    assert response.status_code == 403
+
+
+def test_foreign_user_cannot_save_single_slide(
+    client,
+    db_session,
+    make_user,
+    make_project,
+    auth_cookie_for,
+):
+    owner = make_user("owner-slide-save")
+    stranger = make_user("stranger-slide-save")
+    project = make_project(owner, project_id="slide-save-project", title="Slide Save Project")
+    project.slides_data = [{"page_number": 1, "title": "Slide 1", "html_content": "<div>secret</div>"}]
+    db_session.add(project)
+    db_session.commit()
+
+    response = client.post(
+        f"/api/projects/{project.project_id}/slides/0/save",
+        cookies=auth_cookie_for(stranger),
+        json={"html_content": "<div>tampered</div>"},
+    )
+
+    assert response.status_code == 403
+
+
+def test_foreign_user_cannot_cleanup_slides(
+    client,
+    db_session,
+    make_user,
+    make_project,
+    auth_cookie_for,
+):
+    owner = make_user("owner-slide-cleanup")
+    stranger = make_user("stranger-slide-cleanup")
+    project = make_project(owner, project_id="slide-cleanup-project", title="Slide Cleanup Project")
+    project.slides_data = [{"page_number": 1, "title": "Slide 1", "html_content": "<div>secret</div>"}]
+    db_session.add(project)
+    db_session.commit()
+
+    response = client.post(
+        f"/api/projects/{project.project_id}/slides/cleanup",
+        cookies=auth_cookie_for(stranger),
+        json={"current_slide_count": 1},
+    )
+
+    assert response.status_code == 403
+
+
+def test_foreign_user_cannot_batch_save_slides(
+    client,
+    db_session,
+    make_user,
+    make_project,
+    auth_cookie_for,
+):
+    owner = make_user("owner-slide-batch-save")
+    stranger = make_user("stranger-slide-batch-save")
+    project = make_project(owner, project_id="slide-batch-save-project", title="Slide Batch Save Project")
+    project.slides_data = [{"page_number": 1, "title": "Slide 1", "html_content": "<div>secret</div>"}]
+    db_session.add(project)
+    db_session.commit()
+
+    response = client.post(
+        f"/api/projects/{project.project_id}/slides/batch-save",
+        cookies=auth_cookie_for(stranger),
+        json={
+            "slides_data": [
+                {
+                    "page_number": 1,
+                    "title": "Slide 1",
+                    "html_content": "<div>tampered</div>",
+                }
+            ]
+        },
+    )
+
+    assert response.status_code == 403
+
+
+def test_foreign_user_cannot_set_slide_user_edited_status(
+    client,
+    db_session,
+    make_user,
+    make_project,
+    auth_cookie_for,
+):
+    owner = make_user("owner-slide-user-edited")
+    stranger = make_user("stranger-slide-user-edited")
+    project = make_project(owner, project_id="slide-user-edited-project", title="Slide User Edited Project")
+    project.slides_data = [{"page_number": 1, "title": "Slide 1", "html_content": "<div>secret</div>"}]
+    db_session.add(project)
+    db_session.commit()
+
+    response = client.post(
+        f"/api/projects/{project.project_id}/slides/0/user-edited",
+        cookies=auth_cookie_for(stranger),
+        json={"is_user_edited": True},
+    )
+
+    assert response.status_code == 403
+
+
+def test_foreign_user_cannot_disable_share_link(
+    client,
+    make_user,
+    make_project,
+    auth_cookie_for,
+):
+    owner = make_user("owner-share-disable")
+    stranger = make_user("stranger-share-disable")
+    project = make_project(owner, project_id="share-disable-project", title="Share Disable Project")
+
+    response = client.post(
+        f"/api/projects/{project.project_id}/share/disable",
+        cookies=auth_cookie_for(stranger),
+    )
+
+    assert response.status_code == 403
+
+
+def test_foreign_user_cannot_get_share_info(
+    client,
+    make_user,
+    make_project,
+    auth_cookie_for,
+):
+    owner = make_user("owner-share-info")
+    stranger = make_user("stranger-share-info")
+    project = make_project(owner, project_id="share-info-project", title="Share Info Project")
+
+    response = client.get(
+        f"/api/projects/{project.project_id}/share/info",
+        cookies=auth_cookie_for(stranger),
+    )
+
+    assert response.status_code == 403
+
+
+def test_foreign_user_cannot_stream_slides_generation(
+    client,
+    db_session,
+    make_user,
+    make_project,
+    auth_cookie_for,
+):
+    owner = make_user("owner-slides-stream")
+    stranger = make_user("stranger-slides-stream")
+    project = make_project(owner, project_id="slides-stream-project", title="Slides Stream Project")
+    project.project_metadata = {
+        "template_mode": "free",
+        "free_template_confirmed": False,
+    }
+    db_session.add(project)
+    db_session.commit()
+
+    response = client.get(
+        f"/api/projects/{project.project_id}/slides/stream",
+        cookies=auth_cookie_for(stranger),
+    )
+
+    assert response.status_code == 403
+
+
+def test_foreign_user_cannot_export_project_pdf(
+    client,
+    db_session,
+    make_user,
+    make_project,
+    auth_cookie_for,
+):
+    owner = make_user("owner-export-pdf")
+    stranger = make_user("stranger-export-pdf")
+    project = make_project(owner, project_id="export-pdf-project", title="Export PDF Project")
+    project.slides_data = [{"page_number": 1, "title": "Slide 1", "html_content": "<div>secret</div>"}]
+    db_session.add(project)
+    db_session.commit()
+
+    response = client.get(
+        f"/api/projects/{project.project_id}/export/pdf",
+        cookies=auth_cookie_for(stranger),
+    )
+
+    assert response.status_code == 403
+
+
+def test_foreign_user_cannot_export_project_individual_pdf(
+    client,
+    db_session,
+    make_user,
+    make_project,
+    auth_cookie_for,
+):
+    owner = make_user("owner-export-pdf-individual")
+    stranger = make_user("stranger-export-pdf-individual")
+    project = make_project(owner, project_id="export-pdf-individual-project", title="Export PDF Individual Project")
+    project.slides_data = [{"page_number": 1, "title": "Slide 1", "html_content": "<div>secret</div>"}]
+    db_session.add(project)
+    db_session.commit()
+
+    response = client.get(
+        f"/api/projects/{project.project_id}/export/pdf/individual",
+        cookies=auth_cookie_for(stranger),
+    )
+
+    assert response.status_code == 403
+
+
+def test_foreign_user_cannot_export_project_pptx(
+    client,
+    db_session,
+    make_user,
+    make_project,
+    auth_cookie_for,
+):
+    owner = make_user("owner-export-pptx")
+    stranger = make_user("stranger-export-pptx")
+    project = make_project(owner, project_id="export-pptx-project", title="Export PPTX Project")
+    project.slides_data = [{"page_number": 1, "title": "Slide 1", "html_content": "<div>secret</div>"}]
+    db_session.add(project)
+    db_session.commit()
+
+    response = client.get(
+        f"/api/projects/{project.project_id}/export/pptx",
+        cookies=auth_cookie_for(stranger),
+    )
+
+    assert response.status_code == 403
+
+
+def test_foreign_user_cannot_export_project_pptx_from_images(
+    client,
+    make_user,
+    make_project,
+    auth_cookie_for,
+):
+    owner = make_user("owner-export-pptx-images")
+    stranger = make_user("stranger-export-pptx-images")
+    project = make_project(owner, project_id="export-pptx-images-project", title="Export PPTX Images Project")
+
+    response = client.post(
+        f"/api/projects/{project.project_id}/export/pptx-images",
+        cookies=auth_cookie_for(stranger),
+        json={
+            "slides": [
+                {
+                    "index": 0,
+                    "title": "Slide 1",
+                    "html_content": "<div>secret</div>",
+                }
+            ]
+        },
+    )
+
+    assert response.status_code == 403
+
+
+def test_foreign_user_cannot_export_project_html(
+    client,
+    db_session,
+    make_user,
+    make_project,
+    auth_cookie_for,
+):
+    owner = make_user("owner-export-html")
+    stranger = make_user("stranger-export-html")
+    project = make_project(owner, project_id="export-html-project", title="Export HTML Project")
+    project.slides_data = [{"page_number": 1, "title": "Slide 1", "html_content": "<div>secret</div>"}]
+    db_session.add(project)
+    db_session.commit()
+
+    response = client.get(
+        f"/api/projects/{project.project_id}/export/html",
+        cookies=auth_cookie_for(stranger),
     )
 
     assert response.status_code == 403
