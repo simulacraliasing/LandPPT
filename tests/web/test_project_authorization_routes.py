@@ -384,3 +384,69 @@ def test_foreign_user_cannot_batch_regenerate_slides(
     )
 
     assert response.status_code == 403
+
+
+def test_foreign_user_cannot_open_project_todo_board(
+    client,
+    make_user,
+    make_project,
+    auth_cookie_for,
+):
+    owner = make_user("owner-todo-board")
+    stranger = make_user("stranger-todo-board")
+    project = make_project(owner, project_id="todo-board-project", title="Todo Board Project")
+
+    response = client.get(
+        f"/projects/{project.project_id}/todo",
+        cookies=auth_cookie_for(stranger),
+    )
+
+    assert response.status_code == 403
+
+
+def test_foreign_user_cannot_open_project_fullscreen(
+    client,
+    db_session,
+    make_user,
+    make_project,
+    auth_cookie_for,
+):
+    owner = make_user("owner-fullscreen")
+    stranger = make_user("stranger-fullscreen")
+    project = make_project(owner, project_id="fullscreen-project", title="Fullscreen Project")
+    project.slides_data = [{"page_number": 1, "title": "Slide 1", "html_content": "<div>secret</div>"}]
+    db_session.add(project)
+    db_session.commit()
+
+    response = client.get(
+        f"/projects/{project.project_id}/fullscreen",
+        cookies=auth_cookie_for(stranger),
+    )
+
+    assert response.status_code == 403
+
+
+def test_foreign_user_cannot_auto_repair_layout(
+    client,
+    db_session,
+    make_user,
+    make_project,
+    auth_cookie_for,
+):
+    owner = make_user("owner-auto-repair")
+    stranger = make_user("stranger-auto-repair")
+    project = make_project(owner, project_id="auto-repair-project", title="Auto Repair Project")
+    project.slides_data = [{"page_number": 1, "title": "Slide 1", "html_content": "<div>secret</div>"}]
+    db_session.add(project)
+    db_session.commit()
+
+    response = client.post(
+        f"/api/projects/{project.project_id}/slides/1/auto-repair-layout",
+        cookies=auth_cookie_for(stranger),
+        json={
+            "html_content": "<div>secret</div>",
+            "slide_data": {"title": "Slide 1", "page_number": 1},
+        },
+    )
+
+    assert response.status_code == 403

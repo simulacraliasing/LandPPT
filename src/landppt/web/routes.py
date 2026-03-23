@@ -942,13 +942,7 @@ async def web_project_todo_board(
                 "error": error_msg
             })
 
-        # Check if project exists first
-        project = await ppt_service.project_manager.get_project(project_id)
-        if not project:
-            return templates.TemplateResponse("error.html", {
-                "request": request,
-                "error": f"项目不存在 (ID: {project_id})。请检查项目ID是否正确。"
-            })
+        project = await _get_accessible_project_or_403(project_id, user)
 
         todo_board = await ppt_service.get_project_todo_board(project_id)
         if not todo_board:
@@ -958,7 +952,6 @@ async def web_project_todo_board(
             })
 
         # Check if we should use the integrated editor version
-        project = await ppt_service.project_manager.get_project(project_id)
         use_integrated_editor = (
             project and
             project.confirmed_requirements and
@@ -986,6 +979,11 @@ async def web_project_todo_board(
 
         return templates.TemplateResponse(template_name, template_context)
 
+    except HTTPException as exc:
+        return templates.TemplateResponse("error.html", {
+            "request": request,
+            "error": exc.detail,
+        }, status_code=exc.status_code)
     except Exception as e:
         return templates.TemplateResponse("error.html", {
             "request": request,
@@ -1005,13 +1003,18 @@ async def web_project_fullscreen(
         # 直接从数据库获取最新的项目数据，确保数据实时性
         from ..services.db_project_manager import DatabaseProjectManager
         db_manager = DatabaseProjectManager()
-        project = await db_manager.get_project(project_id)
+        project = await db_manager.get_project(project_id, actor=user)
 
         if not project:
+            if await db_manager.project_exists(project_id):
+                return templates.TemplateResponse("error.html", {
+                    "request": request,
+                    "error": "您无权访问该项目"
+                }, status_code=403)
             return templates.TemplateResponse("error.html", {
                 "request": request,
                 "error": "项目未找到"
-            })
+            }, status_code=404)
 
         # 检查是否有幻灯片数据
         if not project.slides_data or len(project.slides_data) == 0:
@@ -2995,9 +2998,7 @@ async def auto_repair_layout(
         if not html_content:
             raise HTTPException(status_code=400, detail="HTML content is required")
 
-        project = await ppt_service.project_manager.get_project(project_id)
-        if not project:
-            raise HTTPException(status_code=404, detail="Project not found")
+        project = await _get_accessible_project_or_403(project_id, user)
 
         slides_data = project.slides_data or []
         total_pages = len(slides_data)
