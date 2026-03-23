@@ -1026,9 +1026,15 @@ async def upload_file_and_generate_outline(
 
 
 @router.post("/projects/{project_id}/select-template", response_model=TemplateSelectionResponse)
-async def select_global_template_for_project(project_id: str, request: TemplateSelectionRequest):
+async def select_global_template_for_project(
+    project_id: str,
+    request: TemplateSelectionRequest,
+    user: User = Depends(get_current_user_required),
+):
     """为项目选择全局母版模板"""
     try:
+        await _get_accessible_project_or_403(project_id, user)
+
         # 验证项目ID匹配
         if request.project_id != project_id:
             raise HTTPException(status_code=400, detail="Project ID mismatch")
@@ -1053,9 +1059,13 @@ async def select_global_template_for_project(project_id: str, request: TemplateS
 
 
 @router.get("/projects/{project_id}/selected-template")
-async def get_selected_global_template(project_id: str):
+async def get_selected_global_template(
+    project_id: str,
+    user: User = Depends(get_current_user_required),
+):
     """获取项目选择的全局母版模板"""
     try:
+        await _get_accessible_project_or_403(project_id, user)
         template = await ppt_service.get_selected_global_template(project_id)
 
         if not template:
@@ -1063,6 +1073,8 @@ async def get_selected_global_template(project_id: str):
 
         return {"selected_template": template}
 
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to get selected template: {str(e)}")
 

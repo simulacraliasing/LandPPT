@@ -1,6 +1,7 @@
 import time
 
 from landppt.database.models import SpeechScript
+from landppt.services.background_tasks import TaskStatus, get_task_manager
 from landppt.services.progress_tracker import progress_tracker
 
 
@@ -1031,5 +1032,100 @@ def test_foreign_user_cannot_export_project_html(
         f"/api/projects/{project.project_id}/export/html",
         cookies=auth_cookie_for(stranger),
     )
+
+    assert response.status_code == 403
+
+
+def test_foreign_user_cannot_view_background_task_for_other_project(
+    client,
+    make_user,
+    make_project,
+    auth_cookie_for,
+):
+    owner = make_user("owner-task-status")
+    stranger = make_user("stranger-task-status")
+    project = make_project(owner, project_id="task-status-project", title="Task Status Project")
+    task_manager = get_task_manager()
+    task_id = task_manager.create_task(
+        "html_to_pptx_screenshot",
+        metadata={"project_id": project.project_id, "project_topic": project.title},
+    )
+
+    try:
+        response = client.get(
+            f"/api/landppt/tasks/{task_id}",
+            cookies=auth_cookie_for(stranger),
+        )
+    finally:
+        task_manager.tasks.pop(task_id, None)
+        task_manager.running_tasks.pop(task_id, None)
+
+    assert response.status_code == 403
+
+
+def test_project_owner_can_view_background_task_status(
+    client,
+    make_user,
+    make_project,
+    auth_cookie_for,
+):
+    owner = make_user("owner-task-status-ok")
+    project = make_project(owner, project_id="task-status-ok-project", title="Task Status OK Project")
+    task_manager = get_task_manager()
+    task_id = task_manager.create_task(
+        "html_to_pptx_screenshot",
+        metadata={"project_id": project.project_id, "project_topic": project.title},
+    )
+
+    try:
+        task_manager.update_task_status(task_id, TaskStatus.RUNNING, progress=42.0)
+        response = client.get(
+            f"/api/landppt/tasks/{task_id}",
+            cookies=auth_cookie_for(owner),
+        )
+    finally:
+        task_manager.tasks.pop(task_id, None)
+        task_manager.running_tasks.pop(task_id, None)
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["task_id"] == task_id
+    assert payload["metadata"]["project_id"] == project.project_id
+
+
+def test_foreign_user_cannot_download_background_task_result_for_other_project(
+    client,
+    make_user,
+    make_project,
+    auth_cookie_for,
+):
+    owner = make_user("owner-task-download")
+    stranger = make_user("stranger-task-download")
+    project = make_project(owner, project_id="task-download-project", title="Task Download Project")
+
+    task_manager = get_task_manager()
+    task_id = task_manager.create_task(
+        "pdf_to_pptx_conversion",
+        metadata={"project_id": project.project_id, "project_topic": project.title},
+    )
+
+    try:
+        task_manager.update_task_status(
+            task_id,
+            TaskStatus.COMPLETED,
+            progress=100.0,
+            result={
+                "success": True,
+                "pptx_path": "C:/private/foreign-task-result.pptx",
+                "pdf_path": "C:/private/foreign-task-source.pdf",
+            },
+        )
+        response = client.get(
+            f"/api/landppt/tasks/{task_id}/download",
+            cookies=auth_cookie_for(stranger),
+        )
+    finally:
+        task_manager.tasks.pop(task_id, None)
+        task_manager.running_tasks.pop(task_id, None)
 
     assert response.status_code == 403

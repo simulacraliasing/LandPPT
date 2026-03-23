@@ -54,6 +54,18 @@ async def _get_accessible_project_or_403(project_id: str, user: User) -> PPTProj
         raise HTTPException(status_code=403, detail="您无权访问该项目")
     raise HTTPException(status_code=404, detail="Project not found")
 
+
+async def _authorize_task_access_or_403(task: Any, user: User) -> None:
+    project_id = None
+    metadata = getattr(task, "metadata", None)
+    if isinstance(metadata, dict):
+        project_id = metadata.get("project_id")
+
+    if not project_id:
+        raise HTTPException(status_code=403, detail="您无权访问该任务")
+
+    await _get_accessible_project_or_403(project_id, user)
+
 # Add custom filters
 def timestamp_to_datetime(timestamp):
     """Convert timestamp to readable datetime string"""
@@ -6185,7 +6197,10 @@ async def export_project_pptx_from_images(
 
 # 后台任务查询端点
 @router.get("/api/landppt/tasks/{task_id}")
-async def get_task_status(task_id: str):
+async def get_task_status(
+    task_id: str,
+    user: User = Depends(get_current_user_required),
+):
     """查询后台任务状态"""
     from ..services.background_tasks import get_task_manager
 
@@ -6194,6 +6209,8 @@ async def get_task_status(task_id: str):
 
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
+
+    await _authorize_task_access_or_403(task, user)
 
     response = {
         "task_id": task.task_id,
@@ -6220,7 +6237,10 @@ async def get_task_status(task_id: str):
 
 
 @router.get("/api/landppt/tasks/{task_id}/download")
-async def download_task_result(task_id: str):
+async def download_task_result(
+    task_id: str,
+    user: User = Depends(get_current_user_required),
+):
     """下载任务结果文件"""
     from ..services.background_tasks import get_task_manager, TaskStatus
     from starlette.background import BackgroundTask
@@ -6230,6 +6250,8 @@ async def download_task_result(task_id: str):
 
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
+
+    await _authorize_task_access_or_403(task, user)
 
     if task.status != TaskStatus.COMPLETED:
         raise HTTPException(status_code=400, detail=f"Task not completed yet (status: {task.status.value})")

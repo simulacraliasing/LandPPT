@@ -6,11 +6,16 @@ from typing import List, Optional, Dict, Any
 from fastapi import APIRouter, HTTPException, Query, Depends
 from pydantic import BaseModel
 
+from ..auth.middleware import get_current_admin_user
 from ..database.health_check import health_checker
 from ..database.migrations import migration_manager
 from ..services.db_project_manager import DatabaseProjectManager
 
-router = APIRouter(prefix="/api/database", tags=["database"])
+router = APIRouter(
+    prefix="/api/database",
+    tags=["database"],
+    dependencies=[Depends(get_current_admin_user)],
+)
 
 
 class HealthCheckResponse(BaseModel):
