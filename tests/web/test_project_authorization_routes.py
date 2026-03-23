@@ -269,3 +269,118 @@ def test_foreign_user_cannot_update_project_slides(
     )
 
     assert response.status_code == 403
+
+
+def test_foreign_user_cannot_confirm_project_requirements(
+    client,
+    make_user,
+    make_project,
+    auth_cookie_for,
+):
+    owner = make_user("owner-confirm-requirements")
+    stranger = make_user("stranger-confirm-requirements")
+    project = make_project(owner, project_id="confirm-requirements-project", title="Confirm Requirements Project")
+
+    response = client.post(
+        f"/projects/{project.project_id}/confirm-requirements",
+        cookies=auth_cookie_for(stranger),
+        data={
+            "topic": "Internal Topic",
+            "audience_type": "内部团队",
+            "page_count_mode": "ai_decide",
+            "min_pages": "8",
+            "max_pages": "15",
+            "fixed_pages": "10",
+            "ppt_style": "general",
+            "content_source": "manual",
+            "file_processing_mode": "markitdown",
+            "content_analysis_depth": "standard",
+        },
+    )
+
+    assert response.status_code == 403
+
+
+def test_foreign_user_cannot_stream_stage_response(
+    client,
+    make_user,
+    make_project,
+    auth_cookie_for,
+):
+    owner = make_user("owner-stage-stream")
+    stranger = make_user("stranger-stage-stream")
+    project = make_project(owner, project_id="stage-stream-project", title="Stage Stream Project")
+
+    response = client.get(
+        f"/projects/{project.project_id}/stage-stream/outline_generation",
+        cookies=auth_cookie_for(stranger),
+    )
+
+    assert response.status_code == 403
+
+
+def test_foreign_user_cannot_regenerate_project_html(
+    client,
+    make_user,
+    make_project,
+    auth_cookie_for,
+):
+    owner = make_user("owner-regenerate-html")
+    stranger = make_user("stranger-regenerate-html")
+    project = make_project(owner, project_id="regenerate-html-project", title="Regenerate HTML Project")
+
+    response = client.post(
+        f"/api/projects/{project.project_id}/regenerate-html",
+        cookies=auth_cookie_for(stranger),
+    )
+
+    assert response.status_code == 403
+
+
+def test_foreign_user_cannot_regenerate_single_slide(
+    client,
+    db_session,
+    make_user,
+    make_project,
+    auth_cookie_for,
+):
+    owner = make_user("owner-regenerate-slide")
+    stranger = make_user("stranger-regenerate-slide")
+    project = make_project(owner, project_id="regenerate-slide-project", title="Regenerate Slide Project")
+    project.outline = {"title": "Outline", "slides": [{"title": "Slide 1", "slide_type": "content"}]}
+    project.confirmed_requirements = {"topic": "Internal Topic"}
+    project.slides_data = [{"page_number": 1, "title": "Slide 1", "html_content": "<div>secret</div>"}]
+    db_session.add(project)
+    db_session.commit()
+
+    response = client.post(
+        f"/api/projects/{project.project_id}/slides/1/regenerate",
+        cookies=auth_cookie_for(stranger),
+    )
+
+    assert response.status_code == 403
+
+
+def test_foreign_user_cannot_batch_regenerate_slides(
+    client,
+    db_session,
+    make_user,
+    make_project,
+    auth_cookie_for,
+):
+    owner = make_user("owner-batch-regenerate")
+    stranger = make_user("stranger-batch-regenerate")
+    project = make_project(owner, project_id="batch-regenerate-project", title="Batch Regenerate Project")
+    project.outline = {"title": "Outline", "slides": [{"title": "Slide 1", "slide_type": "content"}]}
+    project.confirmed_requirements = {"topic": "Internal Topic"}
+    project.slides_data = [{"page_number": 1, "title": "Slide 1", "html_content": "<div>secret</div>"}]
+    db_session.add(project)
+    db_session.commit()
+
+    response = client.post(
+        f"/api/projects/{project.project_id}/slides/batch-regenerate",
+        cookies=auth_cookie_for(stranger),
+        json={"slide_indices": [0], "regenerate_all": False},
+    )
+
+    assert response.status_code == 403

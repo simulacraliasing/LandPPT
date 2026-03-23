@@ -2088,10 +2088,7 @@ async def confirm_project_requirements(
 ):
     """Confirm project requirements and generate TODO list - 支持多文件上传和联网搜索集成"""
     try:
-        # Get project to access original requirements
-        project = await ppt_service.project_manager.get_project(project_id)
-        if not project:
-            raise HTTPException(status_code=404, detail="Project not found")
+        project = await _get_accessible_project_or_403(project_id, user)
 
         # Extract network_mode from project metadata (set during project creation)
         network_mode = False
@@ -2184,6 +2181,12 @@ async def confirm_project_requirements(
             "redirect_url": f"/projects/{project_id}/todo"
         })
 
+    except HTTPException as exc:
+        from fastapi.responses import JSONResponse
+        return JSONResponse({
+            "status": "error",
+            "message": exc.detail,
+        }, status_code=exc.status_code)
     except Exception as e:
         from fastapi.responses import JSONResponse
         return JSONResponse({
@@ -2198,11 +2201,12 @@ async def stream_stage_response(
     user: User = Depends(get_current_user_required)
 ):
     """Stream AI response for a complete stage"""
+    await _get_accessible_project_or_403(project_id, user)
 
     async def generate_stage_stream():
         try:
             # Get project and stage info
-            project = await ppt_service.project_manager.get_project(project_id)
+            project = await ppt_service.project_manager.get_project(project_id, actor=user)
             if not project:
                 yield f"data: {json.dumps({'error': 'Project not found'})}\n\n"
                 return
@@ -2537,12 +2541,13 @@ async def update_project_slides(
         raise HTTPException(status_code=500, detail=str(e))
 
 @router.post("/api/projects/{project_id}/regenerate-html")
-async def regenerate_project_html(project_id: str):
+async def regenerate_project_html(
+    project_id: str,
+    user: User = Depends(get_current_user_required)
+):
     """Regenerate project HTML with fixed encoding"""
     try:
-        project = await ppt_service.project_manager.get_project(project_id)
-        if not project:
-            raise HTTPException(status_code=404, detail="Project not found")
+        project = await _get_accessible_project_or_403(project_id, user)
 
         if not project.slides_data:
             raise HTTPException(status_code=400, detail="No slides data found")
@@ -2588,16 +2593,20 @@ async def regenerate_project_html(project_id: str):
             "message": "Project HTML regenerated successfully"
         }
 
+    except HTTPException:
+        raise
     except Exception as e:
-        return {"success": False, "error": str(e)}
+        raise HTTPException(status_code=500, detail=str(e))
 
 @router.post("/api/projects/{project_id}/slides/{slide_number}/regenerate")
-async def regenerate_slide(project_id: str, slide_number: int):
+async def regenerate_slide(
+    project_id: str,
+    slide_number: int,
+    user: User = Depends(get_current_user_required)
+):
     """Regenerate a specific slide"""
     try:
-        project = await ppt_service.project_manager.get_project(project_id)
-        if not project:
-            raise HTTPException(status_code=404, detail="Project not found")
+        project = await _get_accessible_project_or_403(project_id, user)
 
         if not project.outline:
             raise HTTPException(status_code=400, detail="Project outline not found")
@@ -2770,16 +2779,20 @@ async def regenerate_slide(project_id: str, slide_number: int):
             "slide_data": project.slides_data[slide_number - 1]
         }
 
+    except HTTPException:
+        raise
     except Exception as e:
-        return {"success": False, "error": str(e)}
+        raise HTTPException(status_code=500, detail=str(e))
 
 @router.post("/api/projects/{project_id}/slides/batch-regenerate")
-async def batch_regenerate_slides(project_id: str, payload: SlideBatchRegenerateRequest):
+async def batch_regenerate_slides(
+    project_id: str,
+    payload: SlideBatchRegenerateRequest,
+    user: User = Depends(get_current_user_required)
+):
     """Regenerate multiple slides (or all slides) in one request."""
     try:
-        project = await ppt_service.project_manager.get_project(project_id)
-        if not project:
-            raise HTTPException(status_code=404, detail="Project not found")
+        project = await _get_accessible_project_or_403(project_id, user)
 
         if not project.outline:
             raise HTTPException(status_code=400, detail="Project outline not found")
@@ -5838,6 +5851,8 @@ async def export_project_pdf(project_id: str, individual: bool = False):
             background=BackgroundTask(cleanup_temp_file)
         )
 
+    except HTTPException:
+        raise
     except HTTPException:
         raise
     except Exception as e:
